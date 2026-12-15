@@ -29,6 +29,61 @@
 // This function is called before every instruction is executed
 namespace TargetInstrumentation {
 	// Is called for every instruction and instruments reads and writes
+
+	ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountRead(
+		IF_PIN_LOCKED_COMMA(THREADID tid)
+		ADDRINT ea, UINT32 size)
+	{
+		AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) size);
+		
+		#if !CAUTIOUS_RANGE_CHECK
+			return (ea - PintoolControl::g_minimum_address) < PintoolControl::g_span;
+		#else
+			return (ea < PintoolControl::g_maximum_address) & ((ea + size) > PintoolControl::g_minimum_address);
+		#endif
+	}
+
+	ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountReadPred(
+		IF_PIN_LOCKED_COMMA(THREADID tid)
+		ADDRINT ea, UINT32 size, BOOL executing)
+	{
+		const UINT32 mask = -static_cast<UINT32>(executing != 0);
+		AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) (size & mask));
+
+		#if !CAUTIOUS_RANGE_CHECK
+			return (ea - PintoolControl::g_minimum_address) < PintoolControl::g_span;
+		#else
+			return (ea < PintoolControl::g_maximum_address) & ((ea + size) > PintoolControl::g_minimum_address);
+		#endif
+	}
+
+	ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountWrite(
+		IF_PIN_LOCKED_COMMA(THREADID tid)
+		ADDRINT ea, UINT32 size)
+	{
+		AccessHandler::AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(tid) size);
+
+		#if !CAUTIOUS_RANGE_CHECK
+			return (ea - PintoolControl::g_minimum_address) < PintoolControl::g_span;
+		#else
+			return (ea < PintoolControl::g_maximum_address) & ((ea + size) > PintoolControl::g_minimum_address);
+		#endif
+	}
+
+	ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountWritePred(
+		IF_PIN_LOCKED_COMMA(THREADID tid)
+		ADDRINT ea, UINT32 size, BOOL executing)
+	{
+		const UINT32 mask = -static_cast<UINT32>(executing != 0);
+		AccessHandler::AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(tid) (size & mask));
+
+		#if !CAUTIOUS_RANGE_CHECK
+			return (ea - PintoolControl::g_minimum_address) < PintoolControl::g_span;
+		#else
+			return (ea < PintoolControl::g_maximum_address) & ((ea + size) > PintoolControl::g_minimum_address);
+		#endif
+	}
+
 	VOID Instruction(const INS ins, VOID* v) {
 		// Instruments memory accesses using a predicated call, i.e.
 		// the instrumentation is called if the instruction will actually be executed.
@@ -40,49 +95,87 @@ namespace TargetInstrumentation {
 
 		const UINT32 memOperands = INS_MemoryOperandCount(ins);
 		// Iterate over each memory operand of the instruction.
-		for (UINT32 memOp = 0; memOp < memOperands; ++memOp) {		
+		for (UINT32 memOp = 0; memOp < memOperands; ++memOp) {
 			if (INS_MemoryOperandIsRead(ins, memOp)) {
 				if (!INS_HasScatteredMemoryAccess(ins)) {
-					if (INS_MemoryOperandElementCount(ins, memOp) > 1) {
-						INS_InsertPredicatedCall(
-							ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryReadSIMD, IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-							IARG_MEMORYOP_EA, memOp, IARG_MEMORYREAD_SIZE,
+					const AFUNPTR thenFn = (INS_MemoryOperandElementCount(ins, memOp) > 1)
+						? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
+						: (AFUNPTR)AccessHandler::HandleMemoryRead;
+
+					if (INS_IsPredicated(ins)) {
+						INS_InsertIfPredicatedCall(
+							ins, IPOINT_BEFORE, (AFUNPTR)CheckAndCountReadPred,
+							IARG_FAST_ANALYSIS_CALL,
+							IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+							IARG_MEMORYOP_EA, memOp,
+							IARG_MEMORYOP_SIZE, memOp,
+							IARG_EXECUTING,
 							IARG_END);
 					} else {
-						INS_InsertPredicatedCall(
-							ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryRead, IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-							IARG_MEMORYOP_EA, memOp, IARG_MEMORYREAD_SIZE,
+						INS_InsertIfPredicatedCall(
+							ins, IPOINT_BEFORE, (AFUNPTR)CheckAndCountRead,
+							IARG_FAST_ANALYSIS_CALL,
+							IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+							IARG_MEMORYOP_EA, memOp,
+							IARG_MEMORYOP_SIZE, memOp,
 							IARG_END);
 					}
+
+					INS_InsertThenCall(
+						ins, IPOINT_BEFORE, thenFn,
+						IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+						IARG_MEMORYOP_EA, memOp,
+						IARG_MEMORYOP_SIZE, memOp,
+						IARG_END);
 				} else {
 					const UINT32 op = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
 					INS_InsertPredicatedCall(
-						ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryReadScattered, IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+						ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryReadScattered,
+						IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 						IARG_MULTI_ELEMENT_OPERAND, op,
 						IARG_END);
 				}
 			}
 			// Note that in some architectures a single memory operand can be 
 			// both read and written (for instance incl (%eax) on IA-32)
-			// In that case we instrument it once for read and once for write.
+			// In that case we instrument it once for read and once for write. 
 
 			if (INS_MemoryOperandIsWritten(ins, memOp)) {
 				if (!INS_HasScatteredMemoryAccess(ins)) {
-					if (INS_MemoryOperandElementCount(ins, memOp) > 1) {
-						INS_InsertPredicatedCall(
-							ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD, IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-							IARG_MEMORYOP_EA, memOp, IARG_MEMORYWRITE_SIZE,
+					const AFUNPTR thenFn = (INS_MemoryOperandElementCount(ins, memOp) > 1)
+						? (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD
+						: (AFUNPTR)AccessHandler::HandleMemoryWrite;
+
+					if (INS_IsPredicated(ins)) {
+						INS_InsertIfPredicatedCall(
+							ins, IPOINT_BEFORE, (AFUNPTR)CheckAndCountWritePred,
+							IARG_FAST_ANALYSIS_CALL,
+							IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+							IARG_MEMORYOP_EA, memOp,
+							IARG_MEMORYOP_SIZE, memOp,
+							IARG_EXECUTING,
 							IARG_END);
 					} else {
-						INS_InsertPredicatedCall(
-							ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryWrite, IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-							IARG_MEMORYOP_EA, memOp, IARG_MEMORYWRITE_SIZE,
+						INS_InsertIfPredicatedCall(
+							ins, IPOINT_BEFORE, (AFUNPTR)CheckAndCountWrite,
+							IARG_FAST_ANALYSIS_CALL,
+							IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+							IARG_MEMORYOP_EA, memOp,
+							IARG_MEMORYOP_SIZE, memOp,
 							IARG_END);
 					}
+
+					INS_InsertThenCall(
+						ins, IPOINT_BEFORE, thenFn,
+						IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+						IARG_MEMORYOP_EA, memOp,
+						IARG_MEMORYOP_SIZE, memOp,
+						IARG_END);
 				} else {
 					const UINT32 op = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
 					INS_InsertPredicatedCall(
-						ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryWriteScattered, IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+						ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryWriteScattered,
+						IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 						IARG_MULTI_ELEMENT_OPERAND, op,
 						IARG_END);
 				}

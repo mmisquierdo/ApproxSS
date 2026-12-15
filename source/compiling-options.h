@@ -61,6 +61,11 @@ constexpr size_t BYTE_SIZE = 8;
 	#define CAUTIOUS_LASTACCESSPERIOD_TAKEOVER false
 #endif
 
+
+#ifndef CAUTIOUS_RANGE_CHECK
+	#define CAUTIOUS_RANGE_CHECK false
+#endif
+
 #ifndef MULTIGEN
 	#define MULTIGEN true
 #endif

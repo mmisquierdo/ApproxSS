@@ -61,23 +61,27 @@ namespace AccessHandler {
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
     }
 
+    VOID AddTotalReadBytes(IF_PIN_LOCKED_COMMA(const THREADID threadId) const UINT32 size) {
+        g_accessCounter[AccessTypes::Read] += size;
+    }
+
+    VOID AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(const THREADID threadId) const UINT32 size) {
+        g_accessCounter[AccessTypes::Write] += size;
+    }
+
     VOID HandleMemoryReadSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {
-        g_accessCounter[AccessTypes::Read] += accessSizeInBytes;
         CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryReadSIMD, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
     }
 
     VOID HandleMemoryRead(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {    
-        g_accessCounter[AccessTypes::Read] += accessSizeInBytes;    
         CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryReadSingleElementSafe, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
     }
 
     VOID HandleMemoryWriteSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {
-        g_accessCounter[AccessTypes::Write] += accessSizeInBytes;
         CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryWriteSIMD, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Write));
     }
 
     VOID HandleMemoryWrite(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {
-        g_accessCounter[AccessTypes::Write] += accessSizeInBytes;
         CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryWriteSingleElementSafe, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Write));
     }
 

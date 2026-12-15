@@ -12,6 +12,18 @@ namespace PintoolControl {
         extern ThreadControlMap threadControlMap;  
     #endif
 
+    #if MULTIPLE_ACTIVE_BUFFERS
+        extern ADDRINT g_minimum_address;
+
+        #if !CAUTIOUS_RANGE_CHECK
+            extern ADDRINT g_span;
+        #else
+            extern ADDRINT g_maximum_address;
+        #endif
+        
+        VOID SyncBounds();
+    #endif
+
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId));
     VOID disable_global_injection(IF_PIN_LOCKED(const THREADID threadId));
     VOID disable_access_instrumentation();

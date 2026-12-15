@@ -10,6 +10,39 @@ namespace PintoolControl {
         static PIN_LOCK tcMap_lock;
     #endif
 
+    #if MULTIPLE_ACTIVE_BUFFERS
+        ADDRINT g_minimum_address       = 0;
+        #if !CAUTIOUS_RANGE_CHECK
+            ADDRINT g_span              = 0;
+        #else
+            ADDRINT g_maximum_address   = 0;
+        #endif
+
+        VOID SyncBounds() { //TODO: make thread-safe?
+            #if MULTIPLE_ACTIVE_BUFFERS
+                if (g_mainThreadControl.m_activeBuffers.empty()) {
+                    g_span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
+                    return;
+                }
+            #else
+                if (!g_mainThreadControl.m_activeBuffer) {
+                    g_span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
+                    return;
+                }
+            #endif
+
+            g_minimum_address = reinterpret_cast<ADDRINT>(g_mainThreadControl.m_activeBuffers.cbegin()->first.m_initialAddress);
+            const ADDRINT finalAddress = reinterpret_cast<ADDRINT>(g_mainThreadControl.m_activeBuffers.rbegin()->first.m_finalAddress); //rbegin is the lastElement
+            
+            #if !CAUTIOUS_RANGE_CHECK
+                g_span = finalAddress - g_minimum_address;
+            #else
+                g_maximum_address = finalAddress;
+            #endif
+        }
+    #endif
+
+
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId)) {
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId))); 
@@ -155,28 +188,32 @@ namespace PintoolControl {
             }
         #endif
 
-        {
-            #if PIN_LOCKED 
+        #if PIN_LOCKED 
+            {
                 ThreadControl& localThread = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
 
                 #if MULTIPLE_ACTIVE_BUFFERS
                     const ActiveBuffers::const_iterator lbActiveLocal = localThread.m_activeBuffers.lower_bound(range);
                     if (!((lbActiveLocal != localThread.m_activeBuffers.cend()) && !(localThread.m_activeBuffers.key_comp()(range, lbActiveLocal->first)))) { 
                         BufferInterface* const approxBuffer = lbActiveMain->second;
-                        approxBuffer->ReactivateBuffer(g_currentPeriod);
+                        approxBuffer->ReactivateBuffer(g_currentPeriod); //reactivates it signal that one more thread is using it
                         localThread.m_activeBuffers.insert(lbActiveLocal, {range, approxBuffer});
                     }
                 #else
                     if (localThread.m_activeBuffer == nullptr) {
                         localThread.m_activeBuffer = mainThread.m_activeBuffer;
-                        localThread.m_activeBuffer->ReactivateBuffer(g_currentPeriod);
+                        localThread.m_activeBuffer->ReactivateBuffer(g_currentPeriod); //reactivates it signal that one more thread is using it
                     }
                 #endif
                   else {
                     std::cout << "ApproxSS Warning: approximate buffer (id: " << bufferId << ") already active in thread " << threadId << ". Ignoring addition request." << std::endl;
                 }
-            #endif
-        }
+            } 
+        #endif
+
+        #if MULTIPLE_ACTIVE_BUFFERS
+            PintoolControl::SyncBounds();
+        #endif
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
     }
@@ -212,13 +249,13 @@ namespace PintoolControl {
         #if MULTIPLE_ACTIVE_BUFFERS
             const ActiveBuffers::const_iterator lbActive = mainThread.m_activeBuffers.find(range); 
             if (lbActive != mainThread.m_activeBuffers.cend() && lbActive->first.IsEqual(range)){
-                if (lbActive->second->RetireBuffer(giveAwayRecords)) {
+                if (lbActive->second->RetireBuffer(giveAwayRecords)) { //retires it signal that one less thread is using it
                     mainThread.m_activeBuffers.erase(lbActive); 
                 }
             }
         #else
             if (mainThread.m_activeBuffer != nullptr && mainThread.m_activeBuffer->IsEqual(range)) {
-                if (mainThread.m_activeBuffer->RetireBuffer(giveAwayRecords)) {
+                if (mainThread.m_activeBuffer->RetireBuffer(giveAwayRecords)) { //retires it signal that one less thread is using it
                     mainThread.m_activeBuffer = nullptr;
                 }
             }
@@ -227,6 +264,10 @@ namespace PintoolControl {
               else {
                 std::cout << "ApproxSS Warning: approximate buffer [" << (size_t) start_address << "; " << (size_t) end_address << "] not found for removal. Ignorning request." << std::endl;
             }
+        #endif
+
+        #if MULTIPLE_ACTIVE_BUFFERS
+            PintoolControl::SyncBounds();
         #endif
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
