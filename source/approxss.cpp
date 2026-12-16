@@ -72,7 +72,7 @@ namespace TargetInstrumentation {
 			g_markerRanges.push_back({start, start + size});
 		}
 	}
-	
+
 	static BOOL IsInMarkerRoutine(const ADDRINT addr) {
 		for (const MarkerRange& r : g_markerRanges) {
 			if (addr >= r.start && addr < r.end) {
@@ -445,6 +445,7 @@ namespace PintoolOutput {
 			PintoolControl::threadControlMap.clear();
 		#endif
 
+		//PintoolControl::g_mainThreadControl.clear();
 		PintoolControl::g_generalBuffers.clear();
 		TargetInstrumentation::g_markerRanges.clear();
 		g_injectorConfigurations.clear();
@@ -604,7 +605,7 @@ namespace PintoolOutput {
 				tdata->~ThreadControl();
 			}
 		#else
-			PintoolControl::g_mainThreadControl.~ThreadControl();
+			//PintoolControl::g_mainThreadControl.~ThreadControl();
 		#endif
 
 		PintoolOutput::WriteAccessLog();

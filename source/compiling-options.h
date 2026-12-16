@@ -65,6 +65,10 @@ constexpr size_t BYTE_SIZE = 8;
 	#define CAUTIOUS_RANGE_CHECK false
 #endif
 
+#ifndef VECTOR_LOOKUP
+	#define VECTOR_LOOKUP true
+#endif
+
 #ifndef MULTIGEN
 	#define MULTIGEN true
 #endif

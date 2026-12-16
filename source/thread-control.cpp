@@ -15,7 +15,11 @@ ThreadControl::ThreadControl(const THREADID threadId) : m_threadId(threadId) {
 ThreadControl::~ThreadControl() {
     #if MULTIPLE_ACTIVE_BUFFERS
         for (ActiveBuffers::const_iterator it = this->m_activeBuffers.cbegin(); it != this->m_activeBuffers.cend(); ) { 
-            BufferInterface& approxBuffer = *(it->second);
+            #if VECTOR_LOOKUP
+                BufferInterface& approxBuffer = *(it->buffer);
+            #else
+                BufferInterface& approxBuffer = *(it->second);
+            #endif
             approxBuffer.RetireBuffer(false);
             it = this->m_activeBuffers.erase(it);
         }
@@ -43,10 +47,18 @@ bool ThreadControl::HasActiveBuffer() const {
 
 bool ThreadControl::IsPresent(const Range& range) const {
     #if MULTIPLE_ACTIVE_BUFFERS
-        const ActiveBuffers::const_iterator it =  this->m_activeBuffers.find(range);
-        if (it != this->m_activeBuffers.cend()) {
-            return true;
-        }
+        #if VECTOR_LOOKUP
+            for (const ActiveBufferEntry& entry : this->m_activeBuffers) {
+                if (entry.range.Contains(reinterpret_cast<ADDRINT>(range.m_initialAddress))) { //TODO: fix this abbomination
+                    return true;
+                }
+            }
+        #else
+            const ActiveBuffers::const_iterator it =  this->m_activeBuffers.find(range);
+            if (it != this->m_activeBuffers.cend()) {
+                return true;
+            }
+        #endif
     #else
         if (this->m_activeBuffer != nullptr && this->m_activeBuffer->DoesIntersectWith(range)) {
             return true;

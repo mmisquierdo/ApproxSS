@@ -36,7 +36,17 @@ typedef std::map<GeneralBufferRecord, const std::unique_ptr<BufferInterface>> Ge
             return lhv.m_finalAddress < rhv.m_initialAddress;
         } 
     };*/
-    typedef std::map<Range, BufferInterface* /*, RangeCompare*/> ActiveBuffers;
+    
+    #if VECTOR_LOOKUP
+        struct ActiveBufferEntry {
+            EntryRange range;
+            BufferInterface* buffer;
+        };
+
+        typedef std::vector<ActiveBufferEntry> ActiveBuffers;
+    #else
+        typedef std::map<Range, BufferInterface* /*, RangeCompare*/> ActiveBuffers;
+    #endif
 #endif
 
 // --- Macros ---

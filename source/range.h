@@ -77,4 +77,32 @@ class SizedRange : public Range {
 		}
 };
 
+
+#if VECTOR_LOOKUP
+	class EntryRange {
+		ADDRINT m_start;
+		ADDRINT m_span;
+
+		public:
+			EntryRange(const ADDRINT start, const ADDRINT end)
+				: m_start(start), m_span(end - start) {} //end excluded
+
+			inline bool Contains(const ADDRINT ea) const {
+				return (ea - m_start) < m_span;
+			}
+
+			inline ADDRINT Start() const { return m_start; }
+			inline ADDRINT Span()  const { return m_span; }
+			inline ADDRINT End()   const { return m_start + m_span; }
+
+			inline bool Overlaps(const EntryRange& other) const {
+				return m_start < other.End() && other.m_start < End();
+			}
+
+			inline bool IsEqual(const EntryRange& other) const {
+				return m_start == other.m_start && m_span == other.m_span;
+			}
+	};
+#endif
+
 #endif /* RANGE_H */
