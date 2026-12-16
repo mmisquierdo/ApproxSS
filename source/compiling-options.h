@@ -61,7 +61,6 @@ constexpr size_t BYTE_SIZE = 8;
 	#define CAUTIOUS_LASTACCESSPERIOD_TAKEOVER false
 #endif
 
-
 #ifndef CAUTIOUS_RANGE_CHECK
 	#define CAUTIOUS_RANGE_CHECK false
 #endif
@@ -72,12 +71,6 @@ constexpr size_t BYTE_SIZE = 8;
 
 #ifndef BUFFERS_LAYERED_COUNTER
 	#define BUFFERS_LAYERED_COUNTER true
-#endif
-
-#if BUFFERS_LAYERED_COUNTER
-	#define IF_COMMA_BUFFER_LAYERED(X) ,X
-#else
-	#define IF_COMMA_BUFFER_LAYERED(X)
 #endif
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -112,6 +105,24 @@ constexpr size_t BYTE_SIZE = 8;
 #endif
 
 #define IF_PIN_PRIVATE_LOCKED(X)
+
+#if IF_COMMA_CAUTIOUS_RANGE_CHECK
+	#define IF_COMMA_CAUTIOUS_RANGE_CHECK(X) ,X
+#else
+	#define IF_COMMA_CAUTIOUS_RANGE_CHECK(X)
+#endif
+
+#if BUFFERS_LAYERED_COUNTER
+	#define IF_COMMA_BUFFER_LAYERED(X) ,X
+#else
+	#define IF_COMMA_BUFFER_LAYERED(X)
+#endif
+
+#if NARROW_ACCESS_INSTRUMENTATION
+	#define IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(X) ,X
+#else
+	#define IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(X)
+#endif
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
