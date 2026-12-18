@@ -20,7 +20,7 @@ class ThreadControl {
 
         bool isThreadInjectionEnabled() const;
         bool HasActiveBuffer() const;
-        bool IsPresent(const Range& range) const;
+        bool IsPresent(const ADDRINT address) const;
         uint64_t HowManyActiveBuffers() const;
         void PrintStillActiveBuffers() const;
 };

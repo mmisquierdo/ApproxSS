@@ -55,8 +55,8 @@ namespace PintoolControl {
                     }
 
                     const BufferInterface& r = *(g_mainThreadControl.m_activeBuffer);
-                    minAddress = reinterpret_cast<ADDRINT>(r.m_initialAddress);
-                    maxAddress = reinterpret_cast<ADDRINT>( r.m_finalAddress + 1); TODO: FIX THIS!
+                    minAddress = r.initial();
+                    maxAddress = r.final();
                 #endif
 
                 g_minimum_address = minAddress;
@@ -81,12 +81,12 @@ namespace PintoolControl {
                 #endif
 
                 #if MULTIPLE_ACTIVE_BUFFERS
-                    g_minimum_address = reinterpret_cast<ADDRINT>(g_mainThreadControl.m_activeBuffers.cbegin()->first.m_initialAddress);
-                    const ADDRINT finalAddress = reinterpret_cast<ADDRINT>(g_mainThreadControl.m_activeBuffers.rbegin()->first.m_finalAddress + 1); //rbegin is the lastElement
+                    g_minimum_address = g_mainThreadControl.m_activeBuffers.cbegin()->first.initial();
+                    const ADDRINT finalAddress = g_mainThreadControl.m_activeBuffers.rbegin()->first.final(); //rbegin is the lastElement
                 #else
                     const BufferInterface& r = *(g_mainThreadControl.m_activeBuffer);
-                    g_minimum_address = reinterpret_cast<ADDRINT>(r.m_initialAddress);
-                    const ADDRINT finalAddress = reinterpret_cast<ADDRINT>(r.m_finalAddress + 1); TODO: FIX THIS
+                    g_minimum_address = r.initial();
+                    const ADDRINT finalAddress = r.final();
                 #endif
                 
                 #if !CAUTIOUS_RANGE_CHECK
@@ -196,18 +196,15 @@ namespace PintoolControl {
     #if VECTOR_LOOKUP
         VOID add_approx(
             IF_PIN_LOCKED_COMMA(const THREADID threadId)
-            uint8_t* const start_address,
-            uint8_t const* const end_address,
+            const ADDRINT start_address,
+            const ADDRINT end_address,
             const int64_t bufferId,
             const int64_t configurationId,
             const size_t dataSizeInBytes,
             const bool isPrecise)
         {
-            const Range range = Range(start_address, end_address);
             #if MULTIPLE_ACTIVE_BUFFERS
-                const EntryRange entryRange(
-                    reinterpret_cast<ADDRINT>(start_address),
-                    reinterpret_cast<ADDRINT>(end_address));
+                const EntryRange entryRange(start_address, end_address);
             #endif
 
             ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
@@ -228,9 +225,7 @@ namespace PintoolControl {
                 if (mainThread.m_activeBuffer == nullptr)
             #endif
             {
-                const GeneralBufferRecord generalBufferKey = std::make_tuple(
-                    range.m_initialAddress, range.m_finalAddress,
-                    bufferId, configurationId, dataSizeInBytes, isPrecise);
+                const GeneralBufferRecord generalBufferKey = std::make_tuple(start_address, end_address, bufferId, configurationId, dataSizeInBytes, isPrecise);
                 const GeneralBuffers::const_iterator lbGeneral = PintoolControl::g_generalBuffers.lower_bound(generalBufferKey);
 
                 if ((lbGeneral != PintoolControl::g_generalBuffers.cend()) &&
@@ -252,9 +247,9 @@ namespace PintoolControl {
                     }
 
                     if (isPrecise) {
-                        approxBuffer = new PreciseBuffer(range, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                        approxBuffer = new PreciseBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
                     } else {
-                        approxBuffer = new ChosenTermApproximateBuffer(range, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                        approxBuffer = new ChosenTermApproximateBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
                     }
 
                     #if MULTIPLE_ACTIVE_BUFFERS
@@ -306,8 +301,8 @@ namespace PintoolControl {
             IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
         }
     #else
-        VOID add_approx(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t * const start_address, uint8_t const * const end_address, const int64_t bufferId, const int64_t configurationId, const size_t dataSizeInBytes, const bool isPrecise) {
-            const Range range = Range(start_address, end_address-1);
+        VOID add_approx(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT start_address, const ADDRINT end_address, const int64_t bufferId, const int64_t configurationId, const size_t dataSizeInBytes, const bool isPrecise) {
+            const HalfOpenRange range = HalfOpenRange(start_address, end_address);
             
             ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
 
@@ -320,7 +315,7 @@ namespace PintoolControl {
                 if (mainThread.m_activeBuffer == nullptr)
             #endif
             {
-                const GeneralBufferRecord generalBufferKey = std::make_tuple(range.m_initialAddress, range.m_finalAddress, bufferId, configurationId, dataSizeInBytes, isPrecise);
+                const GeneralBufferRecord generalBufferKey = std::make_tuple(start_address, end_address, bufferId, configurationId, dataSizeInBytes, isPrecise);
                 const GeneralBuffers::const_iterator lbGeneral = PintoolControl::g_generalBuffers.lower_bound(generalBufferKey);
 
                 if ((lbGeneral != PintoolControl::g_generalBuffers.cend()) && !(PintoolControl::g_generalBuffers.key_comp()(generalBufferKey, lbGeneral->first))) {
@@ -343,9 +338,9 @@ namespace PintoolControl {
                     BufferInterface* approxBuffer;
 
                     if (isPrecise) {
-                        approxBuffer = new PreciseBuffer(range, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                        approxBuffer = new PreciseBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
                     } else {
-                        approxBuffer = new ChosenTermApproximateBuffer(range, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                        approxBuffer = new ChosenTermApproximateBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
                     }
 
                     #if MULTIPLE_ACTIVE_BUFFERS
@@ -395,16 +390,14 @@ namespace PintoolControl {
     #if VECTOR_LOOKUP
         VOID remove_approx(
             IF_PIN_LOCKED_COMMA(const THREADID threadId)
-            uint8_t* const start_address,
-            uint8_t const* const end_address,
+            const ADDRINT start_address,
+            const ADDRINT end_address,
             const bool giveAwayRecords)
         {
             #if MULTIPLE_ACTIVE_BUFFERS
-                const EntryRange entryRange(
-                    reinterpret_cast<ADDRINT>(start_address),
-                    reinterpret_cast<ADDRINT>(end_address));
+                const EntryRange entryRange(start_address, end_address);
             #else
-                const Range range = Range(start_address, end_address - 1); //TODO: FIX?
+                const HalfOpenRange range = HalfOpenRange(start_address, end_address); //TODO: FIX?
             #endif
 
             ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
@@ -470,8 +463,8 @@ namespace PintoolControl {
             IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
         }
     #else
-        VOID remove_approx(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t * const start_address, uint8_t const * const end_address, const bool giveAwayRecords) {
-            const Range range = Range(start_address, end_address-1);
+        VOID remove_approx(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT start_address, const ADDRINT end_address, const bool giveAwayRecords) {
+            const HalfOpenRange range = HalfOpenRange(start_address, end_address);
             ThreadControl& mainThread = PintoolControl::g_mainThreadControl;    
 
             IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)

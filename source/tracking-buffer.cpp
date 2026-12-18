@@ -2,8 +2,8 @@
 #include "tracking-buffer.h"
 
 template <bool isPrecise>
-TrackingBuffer<isPrecise>::TrackingBuffer(const Range& bufferRange, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes, const size_t bitDepth, const int64_t configurationId) :
-    SizedRange(bufferRange, dataSizeInBytes),
+TrackingBuffer<isPrecise>::TrackingBuffer(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes, const size_t bitDepth, const int64_t configurationId) :
+    SizedRange(start_address, end_address, dataSizeInBytes),
 	m_id(id),
 	m_isActive(1),
 	m_periodLog(creationPeriod, bitDepth),

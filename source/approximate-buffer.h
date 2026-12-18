@@ -42,16 +42,16 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 		#if ENABLE_PASSIVE_INJECTION
 			#if !DISTANCE_BASED_FAULT_INJECTOR
 				std::unique_ptr<int64_t[]> m_lastAccessPeriod;
-				void UpdateLastAccessPeriod(uint8_t const * const initialAddress, const uint32_t accessSize);
-				void UpdateLastAccessPeriod(uint8_t const * const accessedAddress);
+				void UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize);
+				void UpdateLastAccessPeriod(const ADDRINT accessedAddress);
 				void UpdateLastAccessPeriod(const size_t elementIndex);
 			#else
 				int64_t m_lastPassiveInjectionPeriod; 
 			#endif
 
-			void ApplyPassiveFault(const size_t elementIndex, uint8_t * const accessedAddress);
-			void ApplyPassiveFault(uint8_t * const initialAddress, uint8_t const * const finalAddress);
-			void ApplyPassiveFault(uint8_t * const accessedAddress);
+			void ApplyPassiveFault(const size_t elementIndex, const ADDRINT accessedAddress);
+			void ApplyPassiveFault(const ADDRINT initialAddress, const ADDRINT finalAddress);
+			void ApplyPassiveFault(const ADDRINT accessedAddress);
 			void ApplyAllPassiveErrors();
 
 			#if LOG_FAULTS
@@ -68,7 +68,7 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 		size_t GetTotalNecessaryReadBackupSize() const;
 
 	public:
-		ApproximateBuffer(const Range& bufferRange, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
+		ApproximateBuffer(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
 						  const InjectionConfigurationReference& injectorCfg);
 
 		ApproximateBuffer(const ApproximateBuffer&) = delete;

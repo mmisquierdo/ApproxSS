@@ -1,8 +1,8 @@
 #include "approximate-buffer.h"
 
 //WAS LOCKED
-ApproximateBuffer::ApproximateBuffer(const Range& bufferRange, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes, const InjectionConfigurationReference& injectorCfg) : 
-	TrackingBuffer<false>(bufferRange, id, creationPeriod, dataSizeInBytes, injectorCfg.GetBitDepth(), injectorCfg.GetConfigurationId()),	
+ApproximateBuffer::ApproximateBuffer(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes, const InjectionConfigurationReference& injectorCfg) : 
+	TrackingBuffer<false>(start_address, end_address, id, creationPeriod, dataSizeInBytes, injectorCfg.GetBitDepth(), injectorCfg.GetConfigurationId()),	
 
 	m_minimumReadBackupSize(static_cast<size_t>(std::ceil(static_cast<double>(injectorCfg.GetBitDepth()) / static_cast<double>(BYTE_SIZE)))),
 
@@ -89,7 +89,7 @@ size_t ApproximateBuffer::GetBitDepth() const {
 void ApproximateBuffer::NextPeriod(const int64_t period) {
 	#if ENABLE_PASSIVE_INJECTION && DISTANCE_BASED_FAULT_INJECTOR 
 		if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
-			this->m_faultInjector.InjectFault(this->m_initialAddress, ErrorCategory::Passive, this->GetSoftwareBufferSSizeInBytes(), nullptr IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Passive)));
+			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(this->m_initialAddress), ErrorCategory::Passive, this->GetSoftwareBufferSSizeInBytes(), nullptr IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Passive)));
 			this->m_lastPassiveInjectionPeriod = period;
 		}
 	#endif
@@ -143,7 +143,7 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 
 	#if !DISTANCE_BASED_FAULT_INJECTOR
 		//MUST LOCK
-		void ApproximateBuffer::UpdateLastAccessPeriod(uint8_t const * const initialAddress, const uint32_t accessSize) {
+		void ApproximateBuffer::UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize) {
 			const size_t initialElementIndex = this->GetIndexFromAddress(initialAddress);
 			const size_t elementCount = accessSize / this->m_dataSizeInBytes;
 
@@ -151,7 +151,7 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 		}
 
 		//MUST LOCK
-		void ApproximateBuffer::UpdateLastAccessPeriod(uint8_t const * const accessedAddress) {
+		void ApproximateBuffer::UpdateLastAccessPeriod(const ADDRINT accessedAddress) {
 			const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
 			this->UpdateLastAccessPeriod(elementIndex);
 		}
@@ -169,7 +169,7 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 		#else
 			if (this->GetCurrentPassiveBerMarker() != this->m_lastPassiveInjectionPeriod) {
 				if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
-					this->m_faultInjector.InjectFault(this->m_initialAddress, ErrorCategory::Passive, this->GetSoftwareBufferSSizeInBytes(), nullptr IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Passive)));
+					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(this->m_initialAddress), ErrorCategory::Passive, this->GetSoftwareBufferSSizeInBytes(), nullptr IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Passive)));
 					this->m_lastPassiveInjectionPeriod = g_currentPeriod;
 				}
 			}
@@ -178,18 +178,18 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 
 	#if !DISTANCE_BASED_FAULT_INJECTOR
 		//MUST LOCK
-		void ApproximateBuffer::ApplyPassiveFault(uint8_t * const initialAddress, uint8_t const * const finalAddress) {
+		void ApproximateBuffer::ApplyPassiveFault(const ADDRINT initialAddress, const ADDRINT finalAddress) {
 			if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
 				size_t elementIndex = this->GetIndexFromAddress(initialAddress);
 
-				for (uint8_t* currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes, ++elementIndex) {					
+				for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes, ++elementIndex) {					
 					this->ApplyPassiveFault(elementIndex, currentAddress);
 				}
 			}
 		}
 
 		//MUST LOCK
-		void ApproximateBuffer::ApplyPassiveFault(uint8_t * const accessedAddress) {
+		void ApproximateBuffer::ApplyPassiveFault(const ADDRINT accessedAddress) {
 			if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
 				const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
 				this->ApplyPassiveFault(elementIndex, accessedAddress);
@@ -197,7 +197,7 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 		}
 
 		//MUST LOCK
-		void ApproximateBuffer::ApplyPassiveFault(const size_t elementIndex, uint8_t * const accessedAddress) {
+		void ApproximateBuffer::ApplyPassiveFault(const size_t elementIndex, const ADDRINT accessedAddress) {
 			const int64_t currentMarker = this->GetCurrentPassiveBerMarker();
 			
 			#if OVERCHARGE_BER
@@ -208,9 +208,9 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 
 					if (ber || !MULTIPLE_BER_CONFIGURATION) {
 						#if OVERCHARGE_FLIP_BACK
-							this->m_faultInjector.InjectFaultOvercharged(accessedAddress, ber);
+							this->m_faultInjector.InjectFaultOvercharged(reinterpret_cast<uint8_t*>(accessedAddress));
 						#else
-							this->m_faultInjector.InjectFault(accessedAddress, ber, nullptr);
+							this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr);
 						#endif
 					}
 
@@ -236,7 +236,7 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 					#endif
 
 					if (ber || !MULTIPLE_BER_CONFIGURATION) { //if MULTIPLE_BER_CONFIGURATION is false, the check is optimized away
-						this->m_faultInjector.InjectFault(accessedAddress, ber, nullptr IF_COMMA_LOGGING_FAULTS(passiveErrorCount));
+						this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(passiveErrorCount));
 					}
 				}
 			#endif

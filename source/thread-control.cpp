@@ -45,22 +45,22 @@ bool ThreadControl::HasActiveBuffer() const {
     ;
 }
 
-bool ThreadControl::IsPresent(const Range& range) const {
+bool ThreadControl::IsPresent(const ADDRINT address) const {
     #if MULTIPLE_ACTIVE_BUFFERS
         #if VECTOR_LOOKUP
             for (const ActiveBufferEntry& entry : this->m_activeBuffers) {
-                if (entry.range.Contains(reinterpret_cast<ADDRINT>(range.m_initialAddress))) { //TODO: fix this abbomination
+                if (entry.range.Contains(address)) {
                     return true;
                 }
             }
         #else
-            const ActiveBuffers::const_iterator it =  this->m_activeBuffers.find(range);
+            const ActiveBuffers::const_iterator it =  this->m_activeBuffers.find(address);
             if (it != this->m_activeBuffers.cend()) {
                 return true;
             }
         #endif
     #else
-        if (this->m_activeBuffer != nullptr && this->m_activeBuffer->DoesIntersectWith(range)) {
+        if (this->m_activeBuffer != nullptr && this->m_activeBuffer->DoesIntersectWith(address)) {
             return true;
         }
     #endif

@@ -11,20 +11,10 @@ namespace AccessHandler {
         #endif
     }
 
-    #if PIN_LOCKED
-        static bool IsPresent(IF_PIN_LOCKED_COMMA(const ThreadControl& threadControl) IF_PIN_LOCKED(const Range& range)) {
-            #if PIN_LOCKED
-                return threadControl.IsPresent(range);
-            #else
-                return true;
-            #endif
-        }
-    #endif
-
     #if VECTOR_LOOKUP
         VOID CheckAndForward(
             IF_PIN_LOCKED_COMMA(const THREADID threadId)
-            void (BufferInterface::*function)(uint8_t* const, const UINT32, const bool IF_COMMA_PIN_LOCKED(const bool)),
+            void (BufferInterface::*function)(const ADDRINT, const UINT32, const bool IF_COMMA_PIN_LOCKED(const bool)),
             const ADDRINT accessedAddress,
             const UINT32 accessSizeInBytes
             IF_COMMA_BUFFER_LAYERED(const size_t accessType))
@@ -46,10 +36,10 @@ namespace AccessHandler {
                         const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
 
                         (approxBuffer.*function)(
-                            reinterpret_cast<uint8_t*>(accessedAddress),
+                            accessedAddress,
                             accessSizeInBytes,
                             interestControl.isThreadInjectionEnabled()
-                            IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, Range(accessedAddress, accessedAddress)))); //TODO: check IsPresent!
+                            IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
 
                         #if BUFFERS_LAYERED_COUNTER
                             g_buffersAccessCounter[accessType] += accessSizeInBytes;
@@ -67,7 +57,7 @@ namespace AccessHandler {
                         accessedAddress,
                         accessSizeInBytes,
                         interestControl.isThreadInjectionEnabled()
-                        IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, Range(accessedAddress, accessedAddress))));
+                        IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
 
                     #if BUFFERS_LAYERED_COUNTER
                         g_buffersAccessCounter[accessType] += accessSizeInBytes;
@@ -78,7 +68,7 @@ namespace AccessHandler {
             IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
         }
     #else
-        VOID CheckAndForward(IF_PIN_LOCKED_COMMA(const THREADID threadId) void (BufferInterface::*function)(uint8_t* const, const UINT32, const bool IF_COMMA_PIN_LOCKED(const bool)), uint8_t* const accessedAddress, const UINT32 accessSizeInBytes IF_COMMA_BUFFER_LAYERED(const size_t accessType)) {
+        VOID CheckAndForward(IF_PIN_LOCKED_COMMA(const THREADID threadId) void (BufferInterface::*function)(const ADDRINT, const UINT32, const bool IF_COMMA_PIN_LOCKED(const bool)), const ADDRINT accessedAddress, const UINT32 accessSizeInBytes IF_COMMA_BUFFER_LAYERED(const size_t accessType)) {
             #if PIN_LOCKED
                 if (!PintoolControl::g_mainThreadControl.HasActiveBuffer()) {
                     return;
@@ -90,15 +80,15 @@ namespace AccessHandler {
             const ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
 
             #if MULTIPLE_ACTIVE_BUFFERS || PIN_LOCKED
-                const Range range = Range(accessedAddress, accessedAddress);
+                //const Range range = Range(accessedAddress, accessedAddress);
             #endif
 
             #if MULTIPLE_ACTIVE_BUFFERS
-                const ActiveBuffers::const_iterator it =  mainThread.m_activeBuffers.find(range);
+                const ActiveBuffers::const_iterator it =  mainThread.m_activeBuffers.find(accessedAddress /*range*/);
                 if (it != mainThread.m_activeBuffers.cend()) {
                     BufferInterface& approxBuffer = *(it->second);
                     const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
-                    (approxBuffer.*function)(accessedAddress, accessSizeInBytes, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, range)));
+                    (approxBuffer.*function)(accessedAddress, accessSizeInBytes, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
                 
                     #if BUFFERS_LAYERED_COUNTER
                         g_buffersAccessCounter[accessType] += accessSizeInBytes;
@@ -108,7 +98,7 @@ namespace AccessHandler {
                 if (mainThread.m_activeBuffer != nullptr && mainThread.m_activeBuffer->DoesIntersectWith(accessedAddress)) {
                     BufferInterface& approxBuffer = *(mainThread.m_activeBuffer);
                     const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
-                    (approxBuffer.*function)(accessedAddress, accessSizeInBytes, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, range)));
+                    (approxBuffer.*function)(accessedAddress, accessSizeInBytes, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
                 
                     #if BUFFERS_LAYERED_COUNTER
                         g_buffersAccessCounter[accessType] += accessSizeInBytes;
@@ -146,19 +136,19 @@ namespace AccessHandler {
             CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryWriteSingleElementSafe, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Write));
         }
     #else
-        VOID HandleMemoryReadSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {
+        VOID HandleMemoryReadSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT accessedAddress, const UINT32 accessSizeInBytes) {
             CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryReadSIMD, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
         }
 
-        VOID HandleMemoryRead(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {    
+        VOID HandleMemoryRead(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT accessedAddress, const UINT32 accessSizeInBytes) {    
             CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryReadSingleElementSafe, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
         }
 
-        VOID HandleMemoryWriteSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {
+        VOID HandleMemoryWriteSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT accessedAddress, const UINT32 accessSizeInBytes) {
             CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryWriteSIMD, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Write));
         }
 
-        VOID HandleMemoryWrite(IF_PIN_LOCKED_COMMA(const THREADID threadId) uint8_t* const accessedAddress, const UINT32 accessSizeInBytes) {
+        VOID HandleMemoryWrite(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT accessedAddress, const UINT32 accessSizeInBytes) {
             CheckAndForward(IF_PIN_LOCKED_COMMA(threadId) &BufferInterface::HandleMemoryWriteSingleElementSafe, accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Write));
         }
     #endif
@@ -193,7 +183,7 @@ namespace AccessHandler {
                         (approxBuffer.*function)(
                             memOpInfo,
                             interestControl.isThreadInjectionEnabled()
-                            IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, accessedAddress)));
+                            IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
 
                         #if BUFFERS_LAYERED_COUNTER
                             g_buffersAccessCounter[accessType] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
@@ -208,7 +198,7 @@ namespace AccessHandler {
                     (approxBuffer.*function)(
                         memOpInfo,
                         interestControl.isThreadInjectionEnabled()
-                        IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, accessedAddress)));
+                        IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
 
                     #if BUFFERS_LAYERED_COUNTER
                         g_buffersAccessCounter[accessType] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
@@ -230,23 +220,23 @@ namespace AccessHandler {
                 return;
             }
             
-            uint8_t * accessedAddress = (uint8_t*) memOpInfo->ElementAddress(0); 
+            const ADDRINT accessedAddress = memOpInfo->ElementAddress(0); 
             ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
 
             #if MULTIPLE_ACTIVE_BUFFERS || PIN_LOCKED
-                const Range range = Range(accessedAddress, accessedAddress); 
+                //const Range range = Range(accessedAddress, accessedAddress); 
             #endif
             
             IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
             
             #if MULTIPLE_ACTIVE_BUFFERS
-                const ActiveBuffers::const_iterator it = mainThread.m_activeBuffers.find(range);
+                const ActiveBuffers::const_iterator it = mainThread.m_activeBuffers.find(accessedAddress /*range*/);
                 if (it != mainThread.m_activeBuffers.cend()) {
                     BufferInterface& approxBuffer = *(it->second);
 
                     const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
 
-                    (approxBuffer.*function)(memOpInfo, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, range)));
+                    (approxBuffer.*function)(memOpInfo, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
                 
                     #if BUFFERS_LAYERED_COUNTER
                         g_buffersAccessCounter[accessType] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
@@ -258,7 +248,7 @@ namespace AccessHandler {
 
                     const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
 
-                    (approxBuffer.*function)(memOpInfo, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(AccessHandler::IsPresent(interestControl, range)));
+                    (approxBuffer.*function)(memOpInfo, interestControl.isThreadInjectionEnabled() IF_COMMA_PIN_LOCKED(interestControl.IsPresent(accessedAddress)));
                 
                     #if BUFFERS_LAYERED_COUNTER
                         g_buffersAccessCounter[accessType] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);

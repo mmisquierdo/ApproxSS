@@ -3,80 +3,217 @@
 
 #include <cstdint>
 #include <string>
+#include <pin.H>
+#include <iostream>
 
 // tried to split into .h and .cpp but lost 14% performance due to poor inlining
 
-class Range {
-    public:
-        uint8_t* const m_initialAddress;
-        uint8_t const * const m_finalAddress;
 
-        Range(uint8_t * const initialAddress, uint8_t const * const finalAddress) : m_initialAddress(initialAddress), m_finalAddress(finalAddress) {}
+class HalfOpenRange {
+protected:
+    const ADDRINT m_initialAddress;
+    const ADDRINT m_finalAddress; // Exclusive: [m_initialAddress, m_finalAddress)
 
-        ssize_t ssize() const {
-            return (this->m_finalAddress + 1) - this->m_initialAddress;
+public:
+    // Invariant: non-empty (initialAddress < finalAddress) so operator< stays irreflexive.
+    constexpr HalfOpenRange(const ADDRINT initialAddress, const ADDRINT finalAddress) noexcept
+        : m_initialAddress(initialAddress), m_finalAddress(finalAddress) {
+        assert(m_initialAddress < m_finalAddress);
+    }
+
+    static constexpr HalfOpenRange FromBaseAndSize(const ADDRINT base, const size_t byteSize) noexcept {
+        assert(byteSize > 0);
+        assert(base <= std::numeric_limits<ADDRINT>::max() - byteSize);
+        return HalfOpenRange(base, base + byteSize);
+    }
+
+    constexpr ADDRINT initial() const noexcept { return m_initialAddress; }
+    constexpr ADDRINT final()   const noexcept { return m_finalAddress; }
+
+    constexpr size_t size() const noexcept {
+        return static_cast<size_t>(m_finalAddress - m_initialAddress);
+    }
+
+    constexpr std::ptrdiff_t ssize() const noexcept {
+        return static_cast<std::ptrdiff_t>(m_finalAddress - m_initialAddress);
+    }
+
+    constexpr bool IsEqual(const HalfOpenRange& other) const noexcept {
+        return m_initialAddress == other.m_initialAddress &&
+               m_finalAddress == other.m_finalAddress;
+    }
+
+    // Single-branch unsigned range check (exact for all ADDRINT when initial < final).
+    constexpr bool DoesIntersectWith(const ADDRINT address) const noexcept {
+        return (address - m_initialAddress) < (m_finalAddress - m_initialAddress);
+    }
+
+    constexpr bool DoesIntersectWith(const HalfOpenRange& other) const noexcept {
+        return m_initialAddress < other.m_finalAddress &&
+               m_finalAddress > other.m_initialAddress;
+    }
+
+    // Disjoint-range ordering: equivalent iff ranges intersect.
+    friend constexpr bool operator<(const HalfOpenRange& lhv, const HalfOpenRange& rhv) noexcept {
+        return lhv.m_finalAddress <= rhv.m_initialAddress;
+    }
+
+    // Transparent comparator: lets std::set / std::map find() take a raw ADDRINT directly.
+    struct LookupLess {
+        using is_transparent = void;
+
+        constexpr bool operator()(const HalfOpenRange& lhv, const HalfOpenRange& rhv) const noexcept {
+            return lhv.m_finalAddress <= rhv.m_initialAddress;
         }
-
-        size_t size() const {
-            return static_cast<size_t>(this->ssize());
+        constexpr bool operator()(const HalfOpenRange& r, const ADDRINT addr) const noexcept {
+            return r.m_finalAddress <= addr;
         }
-
-        bool IsEqual(const Range& other) const {
-            return this->m_initialAddress == other.m_initialAddress && this->m_finalAddress == other.m_finalAddress;
+        constexpr bool operator()(const ADDRINT addr, const HalfOpenRange& r) const noexcept {
+            return addr < r.m_initialAddress;
         }
-
-        bool DoesIntersectWith(uint8_t const * const address) const {
-            return (address >= this->m_initialAddress && address <= this->m_finalAddress);
-        }
-
-        bool DoesIntersectWith(const Range& other) const {
-            return (this->m_initialAddress <= other.m_finalAddress && this->m_finalAddress >= other.m_initialAddress);
-        }
-
-        friend bool operator<(const Range& lhv, const Range& rhv) {  
-            return lhv.m_finalAddress < rhv.m_initialAddress; //m_finalAddress is not included
-        } 
+    };
 };
 
-class SizedRange : public Range {
-	protected:
-    	const size_t m_dataSizeInBytes;
+static_assert(std::is_trivially_copyable_v<HalfOpenRange>);
 
-	public:
-		SizedRange(const Range& range, const size_t dataSizeInBytes): Range(range), m_dataSizeInBytes(dataSizeInBytes) {}
+/*class ClosedRange { //for map search, allows empty ranges
+private:
+    const ADDRINT m_initialAddress;
+    const ADDRINT m_finalAddress; // Inclusive: [m_initialAddress, m_finalAddress]
 
-		size_t GetSoftwareBufferSizeInBytes() const {
-			return this->size();
-		}
+public:
+    // Invariant: non-empty (initialAddress <= finalAddress) so operator< stays irreflexive.
+    constexpr ClosedRange(const ADDRINT initialAddress, const ADDRINT finalAddress) noexcept
+        : m_initialAddress(initialAddress), m_finalAddress(finalAddress) {
+        assert(m_initialAddress <= m_finalAddress);
+    }
 
-		ssize_t GetSoftwareBufferSSizeInBytes() const {
-			return this->ssize();
-		}
+    static constexpr ClosedRange FromBaseAndSize(const ADDRINT base, const size_t byteSize) noexcept {
+        assert(byteSize > 0);
+        assert(base <= std::numeric_limits<ADDRINT>::max() - (byteSize - 1));
+        return ClosedRange(base, base + (byteSize - 1));
+    }
 
-		size_t GetNumberOfElements() const {
-			return this->GetSoftwareBufferSizeInBytes() / this->m_dataSizeInBytes;
-		}
+    constexpr ADDRINT initial() const noexcept { return m_initialAddress; }
+    constexpr ADDRINT final()   const noexcept { return m_finalAddress; }
 
-		size_t GetIndexFromAddress(uint8_t const * const address) const {
-			return ((size_t) (address - this->m_initialAddress)) / this->m_dataSizeInBytes; //static_cast<size_t>
-		}
+    // Note: wraps to 0 only for the full address space [0, UINTPTR_MAX].
+    constexpr size_t size() const noexcept {
+        return static_cast<size_t>(m_finalAddress - m_initialAddress) + 1;
+    }
 
-		uint8_t* GetAddressFromIndex(const size_t elementIndex) const {
-			return this->m_initialAddress + (elementIndex * this->m_dataSizeInBytes);
-		}
+    constexpr std::ptrdiff_t ssize() const noexcept {
+        return static_cast<std::ptrdiff_t>(size());
+    }
 
-		size_t GetAlignmentOffset(uint8_t const * const address) const {
-			return static_cast<size_t>(address - this->m_initialAddress) % this->m_dataSizeInBytes;
-		}
+    constexpr bool IsEqual(const ClosedRange& other) const noexcept {
+        return m_initialAddress == other.m_initialAddress &&
+               m_finalAddress == other.m_finalAddress;
+    }
 
-		bool IsMisaligned(uint8_t const * const address) const {
-			return this->GetAlignmentOffset(address) != 0; 
-		}
-		bool IsIgnorableMisaligned(uint8_t const * const address, const uint32_t accessSize) const {
-			return this->IsMisaligned(address) && accessSize < this->m_dataSizeInBytes;
-		}
+    // Single-branch unsigned range check (overflow-free even if m_finalAddress == UINTPTR_MAX).
+    constexpr bool DoesIntersectWith(const ADDRINT address) const noexcept {
+        return (address - m_initialAddress) <= (m_finalAddress - m_initialAddress);
+    }
+
+    constexpr bool DoesIntersectWith(const ClosedRange& other) const noexcept {
+        return m_initialAddress <= other.m_finalAddress &&
+               m_finalAddress >= other.m_initialAddress;
+    }
+
+    // Disjoint-range ordering: equivalent iff ranges intersect.
+    friend constexpr bool operator<(const ClosedRange& lhv, const ClosedRange& rhv) noexcept {
+        return lhv.m_finalAddress < rhv.m_initialAddress;
+    }
+
+    // Transparent comparator: lets std::set / std::map find() take a raw ADDRINT directly.
+    struct LookupLess {
+        using is_transparent = void;
+
+        constexpr bool operator()(const ClosedRange& lhv, const ClosedRange& rhv) const noexcept {
+            return lhv.m_finalAddress < rhv.m_initialAddress;
+        }
+        constexpr bool operator()(const ClosedRange& r, const ADDRINT addr) const noexcept {
+            return r.m_finalAddress < addr;
+        }
+        constexpr bool operator()(const ADDRINT addr, const ClosedRange& r) const noexcept {
+            return addr < r.m_initialAddress;
+        }
+    };
 };
 
+static_assert(std::is_trivially_copyable_v<ClosedRange>);*/
+
+class SizedRange : public HalfOpenRange {
+protected:
+    const size_t m_dataSizeInBytes;
+    const bool m_isPowerOfTwoSize;
+    const uint8_t m_dataSizeShift; 
+
+public:
+    SizedRange(const ADDRINT start_address, const ADDRINT end_address, const size_t dataSizeInBytes)
+        : HalfOpenRange(start_address, end_address),
+          m_dataSizeInBytes(dataSizeInBytes),
+          m_isPowerOfTwoSize(isPowerOfTwo(dataSizeInBytes)),
+          m_dataSizeShift(powerOfTwoShift(dataSizeInBytes)) {
+        if (dataSizeInBytes == 0) {
+            std::cerr << "ApproxSS Error: dataSizeInBytes must be greater than 0" << std::endl;
+            PIN_ExitProcess(EXIT_FAILURE);
+        }
+    }
+
+    static constexpr bool isPowerOfTwo(const size_t n) noexcept {
+        return n != 0 && (n & (n - 1)) == 0;
+    }
+
+    static constexpr uint8_t powerOfTwoShift(const size_t n) noexcept {
+        return isPowerOfTwo(n) ? static_cast<uint8_t>(__builtin_ctzll(n)) : 0;
+    }
+
+    size_t GetSoftwareBufferSizeInBytes() const noexcept {
+        return this->size();
+    }
+
+    std::ptrdiff_t GetSoftwareBufferSSizeInBytes() const noexcept {
+        return this->ssize();
+    }
+
+    size_t GetNumberOfElements() const noexcept {
+        const size_t totalBytes = this->GetSoftwareBufferSizeInBytes();
+        if (__builtin_expect(this->m_isPowerOfTwoSize, 1)) {
+            return totalBytes >> this->m_dataSizeShift;
+        }
+        return totalBytes / this->m_dataSizeInBytes;
+    }
+
+    size_t GetIndexFromAddress(const ADDRINT address) const noexcept {
+        const ADDRINT byteOffset = address - this->initial();
+        if (__builtin_expect(this->m_isPowerOfTwoSize, 1)) {
+            return static_cast<size_t>(byteOffset >> this->m_dataSizeShift);
+        }
+        return static_cast<size_t>(byteOffset / this->m_dataSizeInBytes);
+    }
+
+    ADDRINT GetAddressFromIndex(const size_t elementIndex) const noexcept {
+        return this->initial() + (elementIndex * this->m_dataSizeInBytes);
+    }
+
+    size_t GetAlignmentOffset(const ADDRINT address) const noexcept {
+        const ADDRINT byteOffset = address - this->initial();
+        if (__builtin_expect(this->m_isPowerOfTwoSize, 1)) {
+            return static_cast<size_t>(byteOffset & (this->m_dataSizeInBytes - 1));
+        }
+        return static_cast<size_t>(byteOffset % this->m_dataSizeInBytes);
+    }
+
+    bool IsMisaligned(const ADDRINT address) const noexcept {
+        return this->GetAlignmentOffset(address) != 0;
+    }
+
+    bool IsIgnorableMisaligned(const ADDRINT address, const uint32_t accessSize) const noexcept {
+        return accessSize < this->m_dataSizeInBytes && this->IsMisaligned(address);
+    }
+};
 
 #if VECTOR_LOOKUP
 	class EntryRange {
@@ -85,7 +222,7 @@ class SizedRange : public Range {
 
 		public:
 			EntryRange(const ADDRINT start, const ADDRINT end)
-				: m_start(start), m_span(end - start) {} //end excluded
+				: m_start(start), m_span(end - start) {} //half-open range [initial, end)
 
 			inline bool Contains(const ADDRINT ea) const {
 				return (ea - m_start) < m_span;

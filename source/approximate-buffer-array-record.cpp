@@ -20,9 +20,9 @@ namespace BorrowedMemory {
 }
 
 //WAS LOCKED
-ApproximateBufferArrayRecord::ApproximateBufferArrayRecord(const Range& bufferRange, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
+ApproximateBufferArrayRecord::ApproximateBufferArrayRecord(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
 						  	const InjectionConfigurationReference& injectorCfg) : 
-							ApproximateBuffer(bufferRange, id, creationPeriod, dataSizeInBytes, injectorCfg) {	
+							ApproximateBuffer(start_address, end_address, id, creationPeriod, dataSizeInBytes, injectorCfg) {	
 	this->InitializeRecordsAndBackups(creationPeriod);
 }
 
@@ -109,8 +109,8 @@ bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 		this->m_isActive--;
 
 		if (this->m_isActive == 0) { //failsafe against repeated retirements
-			uint8_t* address = this->GetAddressFromIndex(this->m_lowestInjectedElement);
-			for (size_t elementIndex = this->m_lowestInjectedElement; elementIndex <= this->m_highestInjectedElement; ++elementIndex, address += this->m_dataSizeInBytes) {
+			ADDRINT address = this->GetAddressFromIndex(this->m_lowestInjectedElement);
+			for (size_t elementIndex = this->m_lowestInjectedElement; elementIndex < this->m_highestInjectedElement; ++elementIndex, address += this->m_dataSizeInBytes) {
 				this->ProcessReadMemoryElement(elementIndex, address, false); //reverseLSBDrop = true
 			}		
 
@@ -163,9 +163,9 @@ uint8_t* ApproximateBufferArrayRecord::GetBackupAddressFromIndex(const size_t in
 }
 
 //MUST LOCK, remember to change error status later
-void ApproximateBufferArrayRecord::ReverseFaultyRead(const size_t elementIndex, uint8_t* const accessedAddress) {
+void ApproximateBufferArrayRecord::ReverseFaultyRead(const size_t elementIndex, const ADDRINT accessedAddress) {
 	// LSBDropped: status chacked beforehand 
-	std::copy_n(this->GetBackupAddressFromIndex(elementIndex), this->m_minimumReadBackupSize, accessedAddress);
+	std::copy_n(this->GetBackupAddressFromIndex(elementIndex), this->m_minimumReadBackupSize, reinterpret_cast<uint8_t*>(accessedAddress));
 }
 
 //MUST LOCK
@@ -186,7 +186,7 @@ auto ApproximateBufferArrayRecord::GetWriteBer(const size_t elementIndex) {
 }
 
 //MUST LOCK
-void ApproximateBufferArrayRecord::ApplyWriteFault(const size_t elementIndex, uint8_t* const accessedAddress) {
+void ApproximateBufferArrayRecord::ApplyWriteFault(const size_t elementIndex, const ADDRINT accessedAddress) {
 	auto ber = this->GetWriteBer(elementIndex);
 
 	#if OVERCHARGE_BER 
@@ -194,28 +194,28 @@ void ApproximateBufferArrayRecord::ApplyWriteFault(const size_t elementIndex, ui
 		this->m_lastAccessPeriod[elementIndex] = this->GetCurrentPassiveBerMarker();
 
 		#if OVERCHARGE_FLIP_BACK
-			this->m_faultInjector.InjectFaultOvercharged(accessedAddress, ber);
+			this->m_faultInjector.InjectFaultOvercharged(reinterpret_cast<uint8_t*>(accessedAddress), ber);
 		#else
-			this->m_faultInjector.InjectFault(accessedAddress, ber, nullptr);
+			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr);
 		#endif
 	#else
 		#if !DISTANCE_BASED_FAULT_INJECTOR
-			this->m_faultInjector.InjectFault(accessedAddress, ber, nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
+			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
 		#else
 			//USING THE DISTANCE_BASED_FAULT_INJECTOR THE ERRORS ARE INSERTED EVERY NEXTPERIOD() OR RETIREBUFFER()
-			this->m_faultInjector.InjectFault(accessedAddress, *ber, static_cast<ssize_t>(this->m_dataSizeInBytes), nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
+			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), *ber, static_cast<ssize_t>(this->m_dataSizeInBytes), nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
 		#endif
 	#endif
 }
 
 //MUST LOCK
 void ApproximateBufferArrayRecord::BackupReadData(uint8_t* const data IF_COMMA_LSBDROPPED(const bool isLSBDrop/*= false*/)) {
-	const size_t elementIndex = this->GetIndexFromAddress(data);
+	const size_t elementIndex = this->GetIndexFromAddress(reinterpret_cast<ADDRINT>(data));
 	uint8_t* const backupAddress = this->GetBackupAddressFromIndex(elementIndex);
 	std::copy_n(data, this->m_minimumReadBackupSize, backupAddress);
 
 	this->m_lowestInjectedElement = std::min(this->m_lowestInjectedElement, elementIndex);
-	this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex);
+	this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex+1);
 
 	#if LSB_DROPPING
 		this->m_records[elementIndex].errorStatus = isLSBDrop ? ErrorStatus::LSBDrop : ErrorStatus::Read;
@@ -230,7 +230,7 @@ void ApproximateBufferArrayRecord::ProcessWrittenMemoryElement(const size_t elem
 
 	// DO THIS OUTSIDE THE LOOP
 	//this->m_lowestInjectedElement = std::min(this->m_lowestInjectedElement, elementIndex);
-	//this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex);
+	//this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex+1);
 
 	#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
 		this->UpdateLastAccessPeriod(elementIndex);
@@ -244,7 +244,7 @@ void ApproximateBufferArrayRecord::ProcessWrittenMemoryElement(const size_t elem
 }
 
 //MUST LOCK
-void ApproximateBufferArrayRecord::ProcessReadMemoryElement(const size_t elementIndex, uint8_t* const accessedAddress, const bool shouldInject IF_COMMA_LSBDROPPED(const bool reverseLSBDrop/*=true*/)) {
+void ApproximateBufferArrayRecord::ProcessReadMemoryElement(const size_t elementIndex, const ADDRINT accessedAddress, const bool shouldInject IF_COMMA_LSBDROPPED(const bool reverseLSBDrop/*=true*/)) {
 	uint8_t& currentErrorStatus = this->m_records[elementIndex].errorStatus;
 
 	switch (currentErrorStatus)	{
@@ -278,19 +278,19 @@ void ApproximateBufferArrayRecord::ProcessReadMemoryElement(const size_t element
 				if (this->m_faultInjector.HasLSBDropping()) {
 					const bool isBackedUp = currentErrorStatus == ErrorStatus::LSBDrop;
 
-					this->m_faultInjector.InjectFault(accessedAddress, this->m_faultInjector.GetBer(ErrorCategory::Read), (!isBackedUp ? this : nullptr) IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read))); 
+					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), (!isBackedUp ? this : nullptr) IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read))); 
 				} else {
-					this->m_faultInjector.InjectFault(accessedAddress, this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 				}
 			#else
-				this->m_faultInjector.InjectFault(accessedAddress, this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+				this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 			#endif
 		}
 	#endif
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(uint8_t * const initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
 	const bool shouldInject = this->GetShouldInject(ErrorCategory::Write, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Write, accessSize);
@@ -303,7 +303,7 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(uint8_t * const initial
 
 	if (shouldInject) {
 		this->m_lowestInjectedElement = std::min(this->m_lowestInjectedElement, firstElementIndex);
-		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, endElementIndex-1);
+		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, endElementIndex);
 	}
 
 	for (size_t elementIndex = firstElementIndex; elementIndex < endElementIndex; ++elementIndex) {
@@ -312,7 +312,7 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(uint8_t * const initial
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementSafe(uint8_t * const accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementSafe(const ADDRINT accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
 	if (this->IsIgnorableMisaligned(accessedAddress, accessSize)) {
 		return;
 	}
@@ -325,7 +325,7 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementSafe(uint8_t * 
 	this->HandleMemoryWriteSingleElementUnsafe(accessedAddress, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 }
 
-void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementUnsafe(uint8_t * const accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
 	const bool shouldInject = this->GetShouldInject(ErrorCategory::Write, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Write, this->m_dataSizeInBytes);
@@ -335,7 +335,7 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementUnsafe(uint8_t 
 
 	if (shouldInject) {
 		this->m_lowestInjectedElement = std::min(this->m_lowestInjectedElement, elementIndex);
-		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex);
+		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex+1);
 	}
 
 	this->ProcessWrittenMemoryElement(elementIndex, newStatus, shouldInject);
@@ -350,12 +350,12 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPE
 	const uint8_t newStatus = (shouldInject ? ErrorStatus::Write : ErrorStatus::None);
 	
 	if (shouldInject) {
-		this->m_lowestInjectedElement = std::min(this->m_lowestInjectedElement, this->GetIndexFromAddress((uint8_t*) memOpInfo->ElementAddress(0)));
-		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, this->GetIndexFromAddress((uint8_t*) memOpInfo->ElementAddress(memOpInfo->NumOfElements()-1))); // assuming they're ordered
+		this->m_lowestInjectedElement = std::min(this->m_lowestInjectedElement, this->GetIndexFromAddress(memOpInfo->ElementAddress(0)));
+		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, this->GetIndexFromAddress(memOpInfo->ElementAddress(memOpInfo->NumOfElements()-1))); // assuming they're ordered
 	}
 
 	for (UINT32 i = 0; i < memOpInfo->NumOfElements(); ++i) {
-		uint8_t * const accessedAddress = (uint8_t*) memOpInfo->ElementAddress(i);
+		const ADDRINT accessedAddress = memOpInfo->ElementAddress(i);
 		const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
 
 		this->ProcessWrittenMemoryElement(elementIndex, newStatus, shouldInject);
@@ -363,14 +363,14 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPE
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(uint8_t * const initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
 	const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread)); 
 	
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
 	
 	const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
-	uint8_t* currentAddress = initialAddress;
-	uint8_t const * const finalAddress = initialAddress + accessSize;
+	ADDRINT currentAddress = initialAddress;
+	const ADDRINT finalAddress = initialAddress + accessSize;
 
 	for (size_t currentElementIndex = firstElementIndex; currentAddress < finalAddress; ++currentElementIndex, currentAddress += this->m_dataSizeInBytes) {
 		this->ProcessReadMemoryElement(currentElementIndex, currentAddress, shouldInject);
@@ -378,13 +378,13 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(uint8_t * const initialA
 
 	#if DISTANCE_BASED_FAULT_INJECTOR //outside of the loop to avoid constant rechecking
 		if (shouldInject) {
-			this->m_faultInjector.InjectFault(initialAddress, ErrorCategory::Read, static_cast<ssize_t>(accessSize), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(initialAddress), ErrorCategory::Read, static_cast<ssize_t>(accessSize), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 		}
 	#endif
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementSafe(uint8_t * const accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementSafe(const ADDRINT accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
 	if (this->IsIgnorableMisaligned(accessedAddress, accessSize)) {
 		return;
 	}
@@ -397,7 +397,7 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementSafe(uint8_t * c
 	this->HandleMemoryReadSingleElementUnsafe(accessedAddress, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 }
 
-void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementUnsafe(uint8_t * const accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
 	const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 	
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, this->m_dataSizeInBytes);
@@ -408,7 +408,7 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementUnsafe(uint8_t *
 
 	#if DISTANCE_BASED_FAULT_INJECTOR
 		if (shouldInject) {
-			this->m_faultInjector.InjectFault(accessedAddress, ErrorCategory::Read, static_cast<ssize_t>(this->m_dataSizeInBytes), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ErrorCategory::Read, static_cast<ssize_t>(this->m_dataSizeInBytes), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 		}
 	#endif
 }
@@ -420,14 +420,14 @@ void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPER
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, this->m_dataSizeInBytes * memOpInfo->NumOfElements());
 
 	for (UINT32 i = 0; i < memOpInfo->NumOfElements(); ++i) {
-		uint8_t * const accessedAddress = (uint8_t*) memOpInfo->ElementAddress(i);
+		const ADDRINT accessedAddress = memOpInfo->ElementAddress(i);
 		const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
 
 		this->ProcessReadMemoryElement(elementIndex, accessedAddress, shouldInject);
 
 		#if DISTANCE_BASED_FAULT_INJECTOR //has to be here due to non-contiguos access
 			if (shouldInject) {
-				this->m_faultInjector.InjectFault(accessedAddress, ErrorCategory::Read, static_cast<ssize_t>(this->m_dataSizeInBytes), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+				this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ErrorCategory::Read, static_cast<ssize_t>(this->m_dataSizeInBytes), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 			}
 		#endif
 	}

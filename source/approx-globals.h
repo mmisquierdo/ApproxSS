@@ -26,16 +26,10 @@ typedef std::map<int64_t, std::pair<AccessCounter, std::vector<int64_t>>> Layere
     typedef ApproximateBufferMapRecord ChosenTermApproximateBuffer;
 #endif
 
-typedef std::tuple<uint8_t const *, uint8_t const *, int64_t, int64_t, size_t, bool> GeneralBufferRecord; //<Range, BufferId, ConfigurationId, dataSizeInBytes, isPrecise>
+typedef std::tuple<const ADDRINT, const ADDRINT, int64_t, int64_t, size_t, bool> GeneralBufferRecord; //<Range, BufferId, ConfigurationId, dataSizeInBytes, isPrecise>
 typedef std::map<GeneralBufferRecord, const std::unique_ptr<BufferInterface>> GeneralBuffers; 
 
 #if MULTIPLE_ACTIVE_BUFFERS
-    /*struct RangeCompare {
-        //overlapping ranges are considered equivalent
-        bool operator()(const Range& lhv, const Range& rhv) const {  
-            return lhv.m_finalAddress < rhv.m_initialAddress;
-        } 
-    };*/
     
     #if VECTOR_LOOKUP
         struct ActiveBufferEntry {
@@ -45,7 +39,7 @@ typedef std::map<GeneralBufferRecord, const std::unique_ptr<BufferInterface>> Ge
 
         typedef std::vector<ActiveBufferEntry> ActiveBuffers;
     #else
-        typedef std::map<Range, BufferInterface* /*, RangeCompare*/> ActiveBuffers;
+        typedef std::map<HalfOpenRange, BufferInterface*, HalfOpenRange::LookupLess> ActiveBuffers;
     #endif
 #endif
 

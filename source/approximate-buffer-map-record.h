@@ -8,38 +8,38 @@
 #include "approximate-buffer.h"
 
 #if LSB_DROPPING
-typedef std::map<uint8_t* const, std::pair<bool, std::unique_ptr<uint8_t[]>>> RemainingReads; // bool is LSB_DROPPING
+typedef std::map<const ADDRINT, std::pair<bool, std::unique_ptr<uint8_t[]>>> RemainingReads; // bool is LSB_DROPPING
 #else
-typedef std::map<uint8_t* const, uint8_t*> RemainingReads;
+typedef std::map<const ADDRINT, uint8_t*> RemainingReads;
 #endif
 
 #if MULTIPLE_BER_CONFIGURATION
 	#if LOG_FAULTS
 		#if !DISTANCE_BASED_FAULT_INJECTOR
 			#if MULTIPLE_BER_ELEMENT
-				typedef std::map<uint8_t* const, std::pair<double const *, uint64_t*>>				PendingWrites;
+				typedef std::map<const ADDRINT, std::pair<double const *, uint64_t*>>				PendingWrites;
 			#else
-				typedef std::map<uint8_t* const, std::pair<double, uint64_t*>>						PendingWrites;
+				typedef std::map<const ADDRINT, std::pair<double, uint64_t*>>						PendingWrites;
 			#endif
 		#else
-			typedef std::map<uint8_t* const, std::pair<DistanceBasedInjectorRecord*, uint64_t*>>	PendingWrites;
+			typedef std::map<const ADDRINT, std::pair<DistanceBasedInjectorRecord*, uint64_t*>>	PendingWrites;
 		#endif
 	#else
 		#if !DISTANCE_BASED_FAULT_INJECTOR
 			#if MULTIPLE_BER_ELEMENT
-				typedef std::map<uint8_t* const, double const *>									PendingWrites;
+				typedef std::map<const ADDRINT, double const *>									PendingWrites;
 			#else
-				typedef std::map<uint8_t* const, double>											PendingWrites;
+				typedef std::map<const ADDRINT, double>											PendingWrites;
 			#endif
 		#else
-			typedef std::map<uint8_t* const, DistanceBasedInjectorRecord*>							PendingWrites;
+			typedef std::map<const ADDRINT, DistanceBasedInjectorRecord*>							PendingWrites;
 		#endif
 	#endif
 #else
 	#if LOG_FAULTS
-		typedef std::map<uint8_t* const, uint64_t*>													PendingWrites;
+		typedef std::map<const ADDRINT, uint64_t*>													PendingWrites;
 	#else
-		typedef std::set<uint8_t* const>															PendingWrites;
+		typedef std::set<const ADDRINT>															PendingWrites;
 	#endif
 #endif
 
@@ -54,21 +54,21 @@ class ApproximateBufferMapRecord : public ApproximateBuffer {
 		RemainingReadsIterator m_readHint;
 
 		PendingWrites::const_iterator ApplyFaultyWrite(const PendingWrites::const_iterator it);
-		void ApplyFaultyWrite(uint8_t * const accessedAddress);
-		void ApplyFaultyWrite(uint8_t * const initialAddress, uint8_t const * const finalAddress);
+		void ApplyFaultyWrite(const ADDRINT accessedAddress);
+		void ApplyFaultyWrite(const ADDRINT initialAddress, const ADDRINT finalAddress);
 		void ApplyAllWriteErrors();
-		void RecordFaultyWrite(uint8_t* const address, PendingWrites::const_iterator& hint);
+		void RecordFaultyWrite(const ADDRINT address, PendingWrites::const_iterator& hint);
 
 		RemainingReadsIterator ReverseFaultyRead(const RemainingReadsIterator it 									IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
-		RemainingReadsIterator ReverseFaultyRead(uint8_t * const accessedAddess 									IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
-		RemainingReadsIterator ReverseFaultyRead(uint8_t * const initialAddress, uint8_t const * const finalAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
+		RemainingReadsIterator ReverseFaultyRead(const ADDRINT accessedAddess 									IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
+		RemainingReadsIterator ReverseFaultyRead(const ADDRINT initialAddress, const ADDRINT finalAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
 		void ReverseAllReadErrors();
 
 		RemainingReads::const_iterator InvalidateRemainingRead(const RemainingReads::const_iterator it);
-		void InvalidateRemainingRead(uint8_t * const accessedAddress);
-		void InvalidateRemainingRead(uint8_t * const initialAddress, uint8_t const * const finalAddress);
+		void InvalidateRemainingRead(const ADDRINT accessedAddress);
+		void InvalidateRemainingRead(const ADDRINT initialAddress, const ADDRINT finalAddress);
 
-		static uint8_t* GetWriteAddressFromIterator(const PendingWrites::const_iterator& it);
+		static ADDRINT GetWriteAddressFromIterator(const PendingWrites::const_iterator& it);
 		auto GetWriteBerFromIterator(const PendingWrites::const_iterator& it);
 
 		#if LOG_FAULTS
@@ -76,13 +76,13 @@ class ApproximateBufferMapRecord : public ApproximateBuffer {
 		#endif
 
 		#if LSB_DROPPING
-			bool IsBackedUp(uint8_t const * const targetAddress);
+			bool IsBackedUp(const ADDRINT targetAddress);
 		#endif
 
-		void HandleMemoryReadSingleElementUnsafe(uint8_t * const accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
-		void HandleMemoryWriteSingleElementUnsafe(uint8_t * const accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
+		void HandleMemoryReadSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
+		void HandleMemoryWriteSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
 	public:
-		ApproximateBufferMapRecord(const Range& bufferRange, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
+		ApproximateBufferMapRecord(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
 									const InjectionConfigurationReference& injectorCfg);
 		~ApproximateBufferMapRecord();
 
@@ -90,10 +90,10 @@ class ApproximateBufferMapRecord : public ApproximateBuffer {
 
 		void ReactivateBuffer(const int64_t creationPeriod) override;
 		bool RetireBuffer(const bool giveAwayRecords) override;
-		void HandleMemoryWriteSIMD(uint8_t * const initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
-		void HandleMemoryReadSIMD(uint8_t * const initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
-		void HandleMemoryReadSingleElementSafe(uint8_t * const accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
-		void HandleMemoryWriteSingleElementSafe(uint8_t * const accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
+		void HandleMemoryWriteSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
+		void HandleMemoryReadSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
+		void HandleMemoryReadSingleElementSafe(const ADDRINT accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
+		void HandleMemoryWriteSingleElementSafe(const ADDRINT accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
 		void HandleMemoryReadScattered(IMULTI_ELEMENT_OPERAND const * const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
 		void HandleMemoryWriteScattered(IMULTI_ELEMENT_OPERAND const * const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
 };
