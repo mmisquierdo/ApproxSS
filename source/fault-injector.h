@@ -31,11 +31,14 @@ class FaultInjector : public InjectionConfigurationLocal {
 
 		FaultInjector(const InjectionConfigurationReference& injectorCfg);
 
+		IF_LSBDROPPED_ELSE(bool, void) InjectFault(uint8_t* const __restrict__ data,
 		#if !MULTIPLE_BER_ELEMENT
-			IF_LSBDROPPED_ELSE(bool, void) InjectFault(uint8_t* const data, const double ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
+			const double ber,
 		#else
-			IF_LSBDROPPED_ELSE(bool, void) InjectFault(uint8_t* const data, double const * const ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
+			double const* const __restrict__ ber,
 		#endif
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
 
 		#if OVERCHARGE_FLIP_BACK
 			void InjectFaultOvercharged(uint8_t* const data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));

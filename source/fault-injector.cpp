@@ -7,7 +7,7 @@ std::uniform_real_distribution<double> FaultInjector::occurrenceDistribution{0.0
 FaultInjector::FaultInjector(const InjectionConfigurationReference& injectorCfg) : InjectionConfigurationLocal(injectorCfg) {}
 
 #if !MULTIPLE_BER_ELEMENT
-	IF_LSBDROPPED_ELSE(bool, void) FaultInjector::InjectFault(uint8_t* const data, const double ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
+	IF_LSBDROPPED_ELSE(bool, void) FaultInjector::InjectFault(uint8_t* const __restrict__ data, const double ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
 		++g_injectionCalls;
 		bool isFaultInjected = false;
 
@@ -58,7 +58,7 @@ FaultInjector::FaultInjector(const InjectionConfigurationReference& injectorCfg)
 		#endif
 	}
 #else
-	IF_LSBDROPPED_ELSE(bool, void) FaultInjector::InjectFault(uint8_t* const data, double const * const ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
+	IF_LSBDROPPED_ELSE(bool, void) FaultInjector::InjectFault(uint8_t* const __restrict__ data, double const * const ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
 		++g_injectionCalls;
 		bool isFaultInjected = false;
 
@@ -111,7 +111,7 @@ FaultInjector::FaultInjector(const InjectionConfigurationReference& injectorCfg)
 #endif
 
 #if OVERCHARGE_FLIP_BACK
-	void FaultInjector::InjectFaultOvercharged(uint8_t* const data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
+	void FaultInjector::InjectFaultOvercharged(uint8_t* const __restrict__ data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
 		++g_injectionCalls;
 
 		#if LOG_FAULTS
@@ -168,7 +168,7 @@ void GranularFaultInjector::InjectFault(uint8_t* const data, const double ber, A
 }
 
 #if OVERCHARGE_FLIP_BACK
-	void GranularFaultInjector::InjectFaultOvercharged(uint8_t* const data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
+	void GranularFaultInjector::InjectFaultOvercharged(uint8_t* const __restrict__ data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
 		++g_injectionCalls;
 
 		for (/**/; ber * static_cast<double>(this->GetBitDepth()) > 1; --ber) {
