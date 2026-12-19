@@ -72,6 +72,17 @@ public:
             return addr < r.m_initialAddress;
         }
     };
+
+	[[gnu::always_inline]] static inline void CopySmall(const uint8_t* const __restrict__ src, const size_t n, uint8_t* const __restrict__ dst) noexcept {
+		switch (__builtin_expect(n,1)) {
+			case 1:  dst[0] = src[0]; return;
+			case 2:  std::memcpy(dst, src, 2); return;
+			case 4:  std::memcpy(dst, src, 4); return;
+			case 8:  std::memcpy(dst, src, 8); return;
+			case 0:  return;
+			default: std::memcpy(dst, src, n); return;
+		}
+	}
 };
 
 static_assert(std::is_trivially_copyable_v<HalfOpenRange>);

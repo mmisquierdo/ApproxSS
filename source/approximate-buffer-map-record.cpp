@@ -45,11 +45,11 @@ bool ApproximateBufferMapRecord::RetireBuffer(const bool giveAwayRecords) {
 void ApproximateBufferMapRecord::BackupReadData(uint8_t* const data IF_COMMA_LSBDROPPED(const bool isLSBDrop/*= false*/)) {
 	uint8_t* const readBackup = new uint8_t[this->m_minimumReadBackupSize];
 	#if LSB_DROPPING
-		std::copy_n(data, this->m_minimumReadBackupSize, readBackup);
+		HalfOpenRange::CopySmall(data, this->m_minimumReadBackupSize, readBackup);
 		auto entry = std::make_pair(isLSBDrop, std::move(std::unique_ptr<uint8_t[]>(readBackup)));
 		this->m_readHint = this->m_remainingReads.insert(this->m_readHint, {reinterpret_cast<ADDRINT>(data), std::move(entry)});
 	#else
-		std::copy_n(data, this->m_minimumReadBackupSize, readBackup);
+		HalfOpenRange::CopySmall(data, this->m_minimumReadBackupSize, readBackup);
 		this->m_readHint = this->m_remainingReads.insert(this->m_readHint, {reinterpret_cast<ADDRINT>(data), readBackup});
 	#endif
 }
@@ -177,12 +177,12 @@ RemainingReadsIterator ApproximateBufferMapRecord::ReverseFaultyRead(const Remai
 		if (it->second.first && !reverseLSBDrop) { //if just LSBDropping...
 			return std::next(it);
 		} else {
-			std::copy_n(it->second.second.get(), this->m_minimumReadBackupSize, reinterpret_cast<uint8_t*>(it->first));
+			HalfOpenRange::CopySmall(it->second.second.get(), this->m_minimumReadBackupSize, reinterpret_cast<uint8_t*>(it->first));
 			//delete[] it->second.second; //unique_ptr now, no need to delete
 			return this->m_remainingReads.erase(it);
 		}
 	#else
-		std::copy_n(it->second, this->m_minimumReadBackupSize, reinterpret_cast<uint8_t*>(it->first));
+		HalfOpenRange::CopySmall(it->second, this->m_minimumReadBackupSize, reinterpret_cast<uint8_t*>(it->first));
 		delete[] it->second;
 		return this->m_remainingReads.erase(it);
 	#endif

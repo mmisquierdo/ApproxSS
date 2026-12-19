@@ -6,7 +6,11 @@
 /* ==================================================================== */
 
 #include "approximate-buffer.h"
-
+#if defined(__AVX2__)
+    #include <immintrin.h>
+#elif defined(__SSE2__)
+    #include <emmintrin.h>
+#endif
 
 struct ErrorStatus {
 	static constexpr uint8_t None = 	0;
