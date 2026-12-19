@@ -90,7 +90,7 @@ class ApproximateBufferArrayRecord : public ApproximateBuffer {
 
 		auto GetWriteBer(const size_t elementIndex);
 
-		void ProcessWrittenMemoryElement(const size_t elementIndex, const uint8_t newStatus, const bool shouldInject);
+		void ProcessWrittenMemoryElement(InjectionRecord* const records, const size_t elementIndex, const uint8_t newStatus, const bool shouldInject);
 		uint8_t ProcessReadMemoryElement(InjectionRecord* const records, const size_t elementIndex, const ADDRINT accessedAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
 
 		#if !DISTANCE_BASED_FAULT_INJECTOR

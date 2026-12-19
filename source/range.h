@@ -186,12 +186,21 @@ public:
         return totalBytes / this->m_dataSizeInBytes;
     }
 
-    size_t GetIndexFromAddress(const ADDRINT address) const noexcept {
-        const ADDRINT byteOffset = address - this->initial();
-        if (__builtin_expect(this->m_isPowerOfTwoSize, 1)) {
-            return static_cast<size_t>(byteOffset >> this->m_dataSizeShift);
+	static size_t GetIndexFromAddress(const ADDRINT address, const ADDRINT initialAddress, const bool isPower, const uint8_t dataShift, const size_t dataSize) noexcept {
+        const ADDRINT byteOffset = address - initialAddress;
+        if (__builtin_expect(isPower, 1)) {
+            return static_cast<size_t>(byteOffset >> dataShift);
         }
-        return static_cast<size_t>(byteOffset / this->m_dataSizeInBytes);
+        return static_cast<size_t>(byteOffset / dataSize);
+    }
+
+    size_t GetIndexFromAddress(const ADDRINT address) const noexcept {
+        return SizedRange::GetIndexFromAddress(
+				address,
+				this->m_initialAddress,
+				this->m_isPowerOfTwoSize,
+				this->m_dataSizeShift,
+				this->m_dataSizeInBytes);
     }
 
     ADDRINT GetAddressFromIndex(const size_t elementIndex) const noexcept {
@@ -213,6 +222,31 @@ public:
     bool IsIgnorableMisaligned(const ADDRINT address, const uint32_t accessSize) const noexcept {
         return accessSize < this->m_dataSizeInBytes && this->IsMisaligned(address);
     }
+
+	struct IndexingParams {
+		ADDRINT initialAddress;
+		size_t dataSizeInBytes;
+		uint8_t dataSizeShift;
+		bool isPowerOfTwoSize;
+
+		[[nodiscard]] size_t GetIndex(const ADDRINT address) const noexcept {
+			return SizedRange::GetIndexFromAddress(
+				address,
+				this->initialAddress,
+				this->isPowerOfTwoSize,
+				this->dataSizeShift,
+				this->dataSizeInBytes);
+		}
+	};
+
+	[[nodiscard]] IndexingParams GetIndexingParams() const noexcept {
+		return IndexingParams{
+			this->initial(),
+			this->m_dataSizeInBytes,
+			this->m_dataSizeShift,
+			this->m_isPowerOfTwoSize,
+		};
+	}
 };
 
 #if VECTOR_LOOKUP
