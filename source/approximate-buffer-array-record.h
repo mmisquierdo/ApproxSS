@@ -91,7 +91,16 @@ class ApproximateBufferArrayRecord : public ApproximateBuffer {
 		auto GetWriteBer(const size_t elementIndex);
 
 		void ProcessWrittenMemoryElement(const size_t elementIndex, const uint8_t newStatus, const bool shouldInject);
-		void ProcessReadMemoryElement(const size_t elementIndex, const ADDRINT accessedAddress, const bool shouldInject IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
+		uint8_t ProcessReadMemoryElement(InjectionRecord* const records, const size_t elementIndex, const ADDRINT accessedAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
+
+		#if !DISTANCE_BASED_FAULT_INJECTOR
+			void InjectReadMemoryElement(const ADDRINT accessedAddress, const ErrorType readBer
+				#if LSB_DROPPING
+					, const uint8_t currentErrorStatus
+					, const bool hasLSBDropping
+				#endif
+				IF_COMMA_LOGGING_FAULTS(ErrorCountsByBitType errorCountsByBit));
+		#endif
 
 		void HandleMemoryReadSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
 		void HandleMemoryWriteSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));

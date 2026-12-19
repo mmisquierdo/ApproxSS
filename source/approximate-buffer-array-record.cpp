@@ -104,18 +104,25 @@ void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAway
 //WAS LOCKED
 bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 	
-
 	if (this->m_isActive >= 1) { //if there's at least one thread using it...
 		this->m_isActive--;
 
-		if (this->m_isActive == 0) { //failsafe against repeated retirements
-			ADDRINT address = this->GetAddressFromIndex(this->m_lowestInjectedElement);
-			for (size_t elementIndex = this->m_lowestInjectedElement; elementIndex < this->m_highestInjectedElement; ++elementIndex, address += this->m_dataSizeInBytes) {
-				this->ProcessReadMemoryElement(elementIndex, address, false); //reverseLSBDrop = true
-			}		
+		if (this->m_isActive == 0) { // failsafe against repeated retirements
+			const size_t lowest     = this->m_lowestInjectedElement;
+			const size_t highestEnd = this->m_highestInjectedElement;
 
-			#if ENABLE_PASSIVE_INJECTION && DISTANCE_BASED_FAULT_INJECTOR //otherwise, applied by the loop above
-				this->ApplyAllPassiveErrors(); 
+			if (lowest < highestEnd) {
+				auto* const records   = this->m_records.get();
+				const size_t dataSize = this->m_dataSizeInBytes;
+				ADDRINT address       = this->GetAddressFromIndex(lowest);
+
+				for (size_t elementIndex = lowest; elementIndex < highestEnd; ++elementIndex, address += dataSize) {
+					this->ProcessReadMemoryElement(records, elementIndex, address); // reverseLSBDrop = true
+				}
+			}
+
+			#if ENABLE_PASSIVE_INJECTION && DISTANCE_BASED_FAULT_INJECTOR // otherwise, applied by the loop above
+				this->ApplyAllPassiveErrors();
 			#endif
 
 			this->StoreCurrentPeriodLog();
@@ -244,50 +251,67 @@ void ApproximateBufferArrayRecord::ProcessWrittenMemoryElement(const size_t elem
 }
 
 //MUST LOCK
-void ApproximateBufferArrayRecord::ProcessReadMemoryElement(const size_t elementIndex, const ADDRINT accessedAddress, const bool shouldInject IF_COMMA_LSBDROPPED(const bool reverseLSBDrop/*=true*/)) {
-	uint8_t& currentErrorStatus = this->m_records[elementIndex].errorStatus;
+uint8_t ApproximateBufferArrayRecord::ProcessReadMemoryElement(InjectionRecord* const records, const size_t elementIndex, const ADDRINT accessedAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop/*=true*/)) {
+    uint8_t status = records[elementIndex].errorStatus;
 
-	switch (currentErrorStatus)	{
-		case ErrorStatus::Read:
-			this->ReverseFaultyRead(elementIndex, accessedAddress);
-			currentErrorStatus = ErrorStatus::None;
-			break;
-		case ErrorStatus::Write:
-			this->ApplyWriteFault(elementIndex, accessedAddress);
-			currentErrorStatus = ErrorStatus::None;
-			break;
-		#if LSB_DROPPING
-		case ErrorStatus::LSBDrop:
-			if (reverseLSBDrop) {
-				this->ReverseFaultyRead(elementIndex, accessedAddress);
-				currentErrorStatus = ErrorStatus::None;
-			}
-			break;
-		#endif
-		default:
-			break;
-	}
+    if (status != ErrorStatus::None) {
+        switch (status) {
+            case ErrorStatus::Read:
+                this->ReverseFaultyRead(elementIndex, accessedAddress);
+                records[elementIndex].errorStatus = ErrorStatus::None;
+                status = ErrorStatus::None;
+                break;
+            case ErrorStatus::Write:
+                this->ApplyWriteFault(elementIndex, accessedAddress);
+                records[elementIndex].errorStatus = ErrorStatus::None;
+                status = ErrorStatus::None;
+                break;
+            #if LSB_DROPPING
+            case ErrorStatus::LSBDrop:
+                if (reverseLSBDrop) {
+                    this->ReverseFaultyRead(elementIndex, accessedAddress);
+                    records[elementIndex].errorStatus = ErrorStatus::None;
+                    status = ErrorStatus::None;
+                }
+                break;
+            #endif
+            default:
+                break;
+        }
+    }
 
-	#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
-		this->ApplyPassiveFault(elementIndex, accessedAddress);
-	#endif
+    #if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
+        this->ApplyPassiveFault(elementIndex, accessedAddress);
+        #if LSB_DROPPING
+            status = records[elementIndex].errorStatus;
+        #endif
+    #endif
 
-	#if !DISTANCE_BASED_FAULT_INJECTOR //outside of the function to avoid constant rechecking during SIMD or Scattered, must be added
-		if (shouldInject) {
-			#if LSB_DROPPING
-				if (this->m_faultInjector.HasLSBDropping()) {
-					const bool isBackedUp = currentErrorStatus == ErrorStatus::LSBDrop;
-
-					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), (!isBackedUp ? this : nullptr) IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read))); 
-				} else {
-					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-				}
-			#else
-				this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-			#endif
-		}
-	#endif
+    return status;
 }
+
+#if !DISTANCE_BASED_FAULT_INJECTOR
+	void ApproximateBufferArrayRecord::InjectReadMemoryElement(const ADDRINT accessedAddress, const ErrorType readBer
+		#if LSB_DROPPING
+			, const uint8_t currentErrorStatus
+			, const bool hasLSBDropping
+		#endif
+		IF_COMMA_LOGGING_FAULTS(ErrorCountsByBitType errorCountsByBit)) {
+			
+		ApproximateBufferArrayRecord* backupTarget = this;
+		#if LSB_DROPPING
+			if (hasLSBDropping && currentErrorStatus == ErrorStatus::LSBDrop) {
+				backupTarget = nullptr;
+			}
+		#endif
+
+		this->m_faultInjector.InjectFault(
+			reinterpret_cast<uint8_t*>(accessedAddress),
+			readBer,
+			backupTarget
+			IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+	}
+#endif
 
 //WAS LOCKED
 void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
@@ -364,22 +388,140 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPE
 
 //WAS LOCKED
 void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
-	const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread)); 
-	
-	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
-	
-	const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
-	ADDRINT currentAddress = initialAddress;
-	const ADDRINT finalAddress = initialAddress + accessSize;
+    const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
+    const size_t dataSize = this->m_dataSizeInBytes;
+	const uint8_t dataShift = this->m_dataSizeShift;
 
-	for (size_t currentElementIndex = firstElementIndex; currentAddress < finalAddress; ++currentElementIndex, currentAddress += this->m_dataSizeInBytes) {
-		this->ProcessReadMemoryElement(currentElementIndex, currentAddress, shouldInject);
-	}
+    this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
 
-	#if DISTANCE_BASED_FAULT_INJECTOR //outside of the loop to avoid constant rechecking
+	#if DISTANCE_BASED_FAULT_INJECTOR || !ENABLE_PASSIVE_INJECTION
+		auto resolveDirtyRange = [&]() {
+			const size_t lowest     = this->m_lowestInjectedElement;
+			const size_t highestEnd = this->m_highestInjectedElement;
+			if (lowest >= highestEnd) {
+				return;
+			}
+
+			const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
+			const size_t paddedSize        = static_cast<size_t>(accessSize) + dataSize - 1;
+			const size_t elementCount      = __builtin_expect(this->m_isPowerOfTwoSize, 1)
+				? (paddedSize >> dataShift)
+				: (paddedSize / dataSize);
+
+			const size_t loopStart = std::max(firstElementIndex, lowest);
+			const size_t loopEnd   = std::min(firstElementIndex + elementCount, highestEnd);
+
+			if (loopStart < loopEnd) {
+				auto* const records    = this->m_records.get();
+				ADDRINT currentAddress = initialAddress + (loopStart - firstElementIndex) * dataSize;
+				for (size_t idx = loopStart; idx < loopEnd; ++idx, currentAddress += dataSize) {
+					this->ProcessReadMemoryElement(records, idx, currentAddress);
+				}
+			}
+		};
+	#endif
+
+	#if DISTANCE_BASED_FAULT_INJECTOR
+		resolveDirtyRange();
+
 		if (shouldInject) {
-			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(initialAddress), ErrorCategory::Read, static_cast<ssize_t>(accessSize), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			this->m_faultInjector.InjectFault(
+				reinterpret_cast<uint8_t*>(initialAddress),
+				ErrorCategory::Read,
+				static_cast<ssize_t>(accessSize),
+				this
+				IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 		}
+	#else
+		if (!shouldInject) {
+			#if ENABLE_PASSIVE_INJECTION
+				const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
+				auto* const records            = this->m_records.get();
+				ADDRINT currentAddress         = initialAddress;
+				const ADDRINT finalAddress     = initialAddress + accessSize;
+
+				for (size_t idx = firstElementIndex; currentAddress < finalAddress; ++idx, currentAddress += dataSize) {
+					this->ProcessReadMemoryElement(records, idx, currentAddress);
+				}
+			#else
+				resolveDirtyRange();
+			#endif
+			return;
+		}
+
+		// Hoist readBer, hasLSBDropping, and errorCountsByBit once outside the SIMD loop
+		auto injectLoop = [&](const auto readBer
+							#if LSB_DROPPING
+								, const bool hasLSBDropping
+							#endif
+							IF_COMMA_LOGGING_FAULTS(auto&& errorCountsByBit))
+		{
+			const ADDRINT finalAddress = initialAddress + accessSize;
+
+			#if ENABLE_PASSIVE_INJECTION
+				const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
+				auto* const records            = this->m_records.get();
+				ADDRINT currentAddress         = initialAddress;
+
+				for (size_t idx = firstElementIndex; currentAddress < finalAddress; ++idx, currentAddress += dataSize) {
+					#if LSB_DROPPING
+						const uint8_t statusAfter =
+					#endif
+						this->ProcessReadMemoryElement(records, idx, currentAddress);
+
+					this->InjectReadMemoryElement(
+						currentAddress, readBer
+						#if LSB_DROPPING
+							, statusAfter, hasLSBDropping
+						#endif
+						IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+				}
+			#else
+				const size_t lowest     = this->m_lowestInjectedElement;
+				const size_t highestEnd = this->m_highestInjectedElement;
+
+				if (lowest < highestEnd) {
+					const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
+					const size_t dirtySpan         = highestEnd - lowest;
+					auto* const records            = this->m_records.get();
+					ADDRINT currentAddress         = initialAddress;
+
+					for (size_t idx = firstElementIndex; currentAddress < finalAddress; ++idx, currentAddress += dataSize) {
+						#if LSB_DROPPING
+							uint8_t statusAfter = ErrorStatus::None;
+						#endif
+						if ((idx - lowest) < dirtySpan) {
+							#if LSB_DROPPING
+								statusAfter =
+							#endif
+								this->ProcessReadMemoryElement(records, idx, currentAddress);
+						}
+						this->InjectReadMemoryElement(
+							currentAddress, readBer
+							#if LSB_DROPPING
+								, statusAfter, hasLSBDropping
+							#endif
+							IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+					}
+				} else {
+					for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += dataSize) {
+						this->InjectReadMemoryElement(
+							currentAddress, readBer
+							#if LSB_DROPPING
+								, ErrorStatus::None, hasLSBDropping
+							#endif
+							IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+					}
+				}
+			#endif
+		};
+
+		injectLoop(
+			this->m_faultInjector.GetBer(ErrorCategory::Read)
+			#if LSB_DROPPING
+				, this->m_faultInjector.HasLSBDropping()
+			#endif
+			IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 	#endif
 }
 
@@ -398,37 +540,193 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementSafe(const ADDRI
 }
 
 void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
-	const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
-	
-	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, this->m_dataSizeInBytes);
+    const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
+    const size_t dataSize = this->m_dataSizeInBytes;
 
-	const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
-
-	this->ProcessReadMemoryElement(elementIndex, accessedAddress, shouldInject);
+    this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, dataSize);
 
 	#if DISTANCE_BASED_FAULT_INJECTOR
+		const size_t lowest     = this->m_lowestInjectedElement;
+		const size_t highestEnd = this->m_highestInjectedElement;
+
+		if (lowest < highestEnd) {
+			const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
+			if ((elementIndex - lowest) < (highestEnd - lowest)) {
+				this->ProcessReadMemoryElement(this->m_records.get(), elementIndex, accessedAddress);
+			}
+		}
+
 		if (shouldInject) {
-			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ErrorCategory::Read, static_cast<ssize_t>(this->m_dataSizeInBytes), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			this->m_faultInjector.InjectFault(
+				reinterpret_cast<uint8_t*>(accessedAddress),
+				ErrorCategory::Read,
+				static_cast<ssize_t>(dataSize),
+				this
+				IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+		}
+	#else
+		#if LSB_DROPPING
+			uint8_t statusAfter = ErrorStatus::None;
+		#endif
+
+		#if ENABLE_PASSIVE_INJECTION
+			const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
+			#if LSB_DROPPING
+				statusAfter =
+			#endif
+				this->ProcessReadMemoryElement(this->m_records.get(), elementIndex, accessedAddress);
+		#else
+			const size_t lowest     = this->m_lowestInjectedElement;
+			const size_t highestEnd = this->m_highestInjectedElement;
+
+			if (lowest < highestEnd) {
+				const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
+				if ((elementIndex - lowest) < (highestEnd - lowest)) {
+					#if LSB_DROPPING
+						statusAfter =
+					#endif
+						this->ProcessReadMemoryElement(this->m_records.get(), elementIndex, accessedAddress);
+				}
+			}
+		#endif
+
+		if (shouldInject) {
+			this->InjectReadMemoryElement(
+				accessedAddress,
+				this->m_faultInjector.GetBer(ErrorCategory::Read)
+				#if LSB_DROPPING
+					, statusAfter, this->m_faultInjector.HasLSBDropping()
+				#endif
+				IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 		}
 	#endif
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPERAND const * const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
-	const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
+void ApproximateBufferArrayRecord::HandleMemoryReadScattered( IMULTI_ELEMENT_OPERAND const* const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+    const UINT32 numElements = memOpInfo->NumOfElements();
+    const bool shouldInject  = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
+    const size_t dataSize    = this->m_dataSizeInBytes;
 
-	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, this->m_dataSizeInBytes * memOpInfo->NumOfElements());
+    this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, dataSize * numElements);
 
-	for (UINT32 i = 0; i < memOpInfo->NumOfElements(); ++i) {
-		const ADDRINT accessedAddress = memOpInfo->ElementAddress(i);
-		const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
+	#if DISTANCE_BASED_FAULT_INJECTOR || !ENABLE_PASSIVE_INJECTION
+		if (!shouldInject && this->m_lowestInjectedElement >= this->m_highestInjectedElement) {
+			return;
+		}
+	#endif
 
-		this->ProcessReadMemoryElement(elementIndex, accessedAddress, shouldInject);
+    auto* const records          = this->m_records.get();
+    const ADDRINT baseAddr       = this->GetAddressFromIndex(0);
+    const bool isPow2            = this->m_isPowerOfTwoSize;
+    const uint8_t dataSizeShift  = this->m_dataSizeShift;
+    auto getIndex = [baseAddr, isPow2, dataSizeShift, dataSize](const ADDRINT addr) -> size_t {
+        const size_t offset = static_cast<size_t>(addr - baseAddr);
+        return __builtin_expect(isPow2, 1) ? (offset >> dataSizeShift) : (offset / dataSize);
+    };
 
-		#if DISTANCE_BASED_FAULT_INJECTOR //has to be here due to non-contiguos access
-			if (shouldInject) {
-				this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ErrorCategory::Read, static_cast<ssize_t>(this->m_dataSizeInBytes), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-			}
-		#endif
-	}
+    // memOpInfo->NumOfElements() > 0 already checked
+    if (!shouldInject) {
+        #if DISTANCE_BASED_FAULT_INJECTOR || !ENABLE_PASSIVE_INJECTION
+            // Safe to hoist: nothing calls InjectFault here, so bounds cannot expand mid-loop
+            const size_t lowest    = this->m_lowestInjectedElement;
+            const size_t dirtySpan = this->m_highestInjectedElement - lowest;
+
+            UINT32 i = 0;
+            do {
+                const ADDRINT addr = memOpInfo->ElementAddress(i);
+                const size_t idx   = getIndex(addr);
+                if ((idx - lowest) < dirtySpan) {
+                    this->ProcessReadMemoryElement(records, idx, addr);
+                }
+            } while (++i < numElements);
+        #else
+            UINT32 i = 0;
+            do {
+                const ADDRINT addr = memOpInfo->ElementAddress(i);
+                this->ProcessReadMemoryElement(records, getIndex(addr), addr);
+            } while (++i < numElements);
+        #endif
+        return;
+    }
+
+	#if DISTANCE_BASED_FAULT_INJECTOR
+		auto injectLoop = [&](const ssize_t injectSize
+							IF_COMMA_LOGGING_FAULTS(auto&& errorCountsByBit))
+		{
+			UINT32 i = 0;
+			do {
+				const ADDRINT addr      = memOpInfo->ElementAddress(i);
+				const size_t lowest     = this->m_lowestInjectedElement;
+				const size_t highestEnd = this->m_highestInjectedElement;
+
+				if (lowest < highestEnd) {
+					const size_t idx = getIndex(addr);
+					if ((idx - lowest) < (highestEnd - lowest)) {
+						this->ProcessReadMemoryElement(records, idx, addr);
+					}
+				}
+
+				this->m_faultInjector.InjectFault(
+					reinterpret_cast<uint8_t*>(addr),
+					ErrorCategory::Read,
+					injectSize,
+					this
+					IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+			} while (++i < numElements);
+		};
+
+		injectLoop(
+			static_cast<ssize_t>(dataSize)
+			IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+	#else
+		auto injectLoop = [&](const auto readBer
+							#if LSB_DROPPING
+								, const bool hasLSBDropping
+							#endif
+							IF_COMMA_LOGGING_FAULTS(auto&& errorCountsByBit))
+		{
+			UINT32 i = 0;
+			do {
+				const ADDRINT addr = memOpInfo->ElementAddress(i);
+
+				#if ENABLE_PASSIVE_INJECTION
+					#if LSB_DROPPING
+						const uint8_t statusAfter =
+					#endif
+						this->ProcessReadMemoryElement(records, getIndex(addr), addr);
+				#else
+					#if LSB_DROPPING
+						uint8_t statusAfter = ErrorStatus::None;
+					#endif
+					const size_t lowest     = this->m_lowestInjectedElement;
+					const size_t highestEnd = this->m_highestInjectedElement;
+
+					if (lowest < highestEnd) {
+						const size_t idx = getIndex(addr);
+						if ((idx - lowest) < (highestEnd - lowest)) {
+							#if LSB_DROPPING
+								statusAfter =
+							#endif
+								this->ProcessReadMemoryElement(records, idx, addr);
+						}
+					}
+				#endif
+
+				this->InjectReadMemoryElement(
+					addr, readBer
+					#if LSB_DROPPING
+						, statusAfter, hasLSBDropping
+					#endif
+					IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+			} while (++i < numElements);
+		};
+
+		injectLoop(
+			this->m_faultInjector.GetBer(ErrorCategory::Read)
+			#if LSB_DROPPING
+				, this->m_faultInjector.HasLSBDropping()
+			#endif
+			IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+	#endif
 }
