@@ -6,7 +6,7 @@ constexpr size_t BYTE_SIZE = 8;
 //USER-DEFINED START: just change true/false values, certain options are not compatible with others
 
 #ifndef DEFAULT_FAULT_INJECTOR
-	#define DEFAULT_FAULT_INJECTOR true
+	#define DEFAULT_FAULT_INJECTOR false
 #endif
 
 #ifndef GRANULAR_FAULT_INJECTOR
@@ -15,6 +15,10 @@ constexpr size_t BYTE_SIZE = 8;
 
 #ifndef DISTANCE_BASED_FAULT_INJECTOR
 	#define DISTANCE_BASED_FAULT_INJECTOR (!DEFAULT_FAULT_INJECTOR && !GRANULAR_FAULT_INJECTOR && false)
+#endif
+
+#ifndef CUSTOM_FAULT_INJECTOR
+	#define CUSTOM_FAULT_INJECTOR (!DEFAULT_FAULT_INJECTOR && !GRANULAR_FAULT_INJECTOR && !DISTANCE_BASED_FAULT_INJECTOR && true)
 #endif
 
 #ifndef LONG_TERM_BUFFER
@@ -38,7 +42,7 @@ constexpr size_t BYTE_SIZE = 8;
 #endif
 
 #ifndef MULTIPLE_BER_ELEMENT
-	#define MULTIPLE_BER_ELEMENT (DEFAULT_FAULT_INJECTOR && true)
+	#define MULTIPLE_BER_ELEMENT ((CUSTOM_FAULT_INJECTOR || DEFAULT_FAULT_INJECTOR) && true)
 #endif
 
 #ifndef ENABLE_PASSIVE_INJECTION //COMPLETELY AND UTTERLY BROKEN!!! TODO: decouple period, passive injection time tick and refresh!!!
@@ -133,7 +137,7 @@ constexpr size_t BYTE_SIZE = 8;
 
 //USER-DEFINED END
 
-#if !DEFAULT_FAULT_INJECTOR && !GRANULAR_FAULT_INJECTOR && !DISTANCE_BASED_FAULT_INJECTOR
+#if !DEFAULT_FAULT_INJECTOR && !GRANULAR_FAULT_INJECTOR && !DISTANCE_BASED_FAULT_INJECTOR && !CUSTOM_FAULT_INJECTOR
 #	error "ApproxSS compilation error: no fault injector defined!"
 #endif
 

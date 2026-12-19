@@ -45,6 +45,163 @@ class FaultInjector : public InjectionConfigurationLocal {
 		#endif
 };
 
+class CustomInjector : public FaultInjector {
+	protected:
+		// Call only if a ber[] array is ever modified in-place at the same address
+		void ResetSkipCache() noexcept {
+			#if MULTIPLE_BER_ELEMENT
+				for (BerSkipEntry& e : this->m_skipCache) {
+					e.ber = nullptr;
+				}
+			#else
+				for (UniformSkipEntry& e : this->m_uniformSkipCache) {
+					e.ber = -1.0;
+				}
+			#endif
+			this->m_nextEvictSlot = 0;
+		}
+
+	public:
+		CustomInjector(const InjectionConfigurationReference& injectorCfg);
+
+		struct FastRng64 {
+			uint64_t s[4]{
+				0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL,
+				0x94d049bb133111ebULL, 0x369dea0f31a53f85ULL
+			};
+
+			constexpr FastRng64(uint64_t seed = 0x369dea0f31a53f85ULL) noexcept {
+				Seed(seed);
+			}
+
+			constexpr void Seed(uint64_t seed) noexcept {
+				auto splitmix = [&seed]() noexcept {
+					uint64_t z = (seed += 0x9e3779b97f4a7c15ULL);
+					z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+					z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+					return z ^ (z >> 31);
+				};
+				s[0] = splitmix();
+				s[1] = splitmix();
+				s[2] = splitmix();
+				s[3] = splitmix();
+			}
+
+			static void SeedFastRng(const uint64_t seed) noexcept {
+				CustomInjector::fastRng.Seed(seed);
+			}
+
+			static inline uint64_t RotL(const uint64_t x, const int k) noexcept {
+				return (x << k) | (x >> (64 - k));
+			}
+
+			[[gnu::always_inline]] inline uint64_t Next() noexcept {
+				const uint64_t result = RotL(s[0] + s[3], 23) + s[0];
+				const uint64_t t      = s[1] << 17;
+				s[2] ^= s[0];
+				s[3] ^= s[1];
+				s[1] ^= s[2];
+				s[0] ^= s[3];
+				s[2] ^= t;
+				s[3]  = RotL(s[3], 45);
+				return result;
+			}
+
+			// Uniform in [0, 1) with 2^-64 resolution near 0 (accurate down to ~1e-19 BER)
+			[[gnu::always_inline]] inline double NextDouble01() noexcept {
+				return static_cast<double>(Next()) * 0x1.0p-64;
+			}
+
+			// Exact ln(U) for U ~ Uniform(0, 1): never 0.0, never -inf, accurate to 2^-65 near U=1
+			inline double DrawNegExp() noexcept {
+				const uint64_t r = Next();
+				if (r < (uint64_t{1} << 63)) {
+					const double v = (static_cast<double>(r) + 0.5) * 0x1.0p-64;
+					return std::log1p(-v);
+				} else {
+					const double u = (static_cast<double>(~r) + 0.5) * 0x1.0p-64;
+					return std::log(u);
+				}
+			}
+		};
+
+		[[gnu::noinline, gnu::cold]] static uint64_t DrawGeometricSkip(double invLogSurvival) noexcept;
+
+		#if MULTIPLE_BER_ELEMENT
+			enum class SkipMode : uint8_t {
+				AllDeterministic = 0, // Every bit has ber[k] <= 0.0 or ber[k] >= 1.0
+				GeometricSkip    = 1, // Low p_any: O(1) countdown + exact conditional hit sampling
+				DirectPerBit     = 2  // High p_any (>= 0.25): fast xoshiro256++ per-bit loop
+			};
+
+			struct BerSkipEntry {
+				// Hot fields kept together in the first 64-byte cache line
+				const double* ber             	= nullptr;
+				size_t countStart             	= 0;
+				size_t bitDepth               	= 0;
+				uint64_t elementsUntilNextFault = 0;
+				uint64_t alwaysFlipMask       	= 0;   // bits with ber[k] >= 1.0
+				uint64_t activeRandomMask     	= 0;   // bits with 0.0 < ber[k] < 1.0
+				double invLogSurvival         	= 0.0; // 1.0 / sum(log1p(-ber[k]))
+				SkipMode mode                 	= SkipMode::AllDeterministic;
+
+				// Cold table (only touched on fault hits): P(bit k flips | >=1 flip in [k, bitDepth))
+				std::array<double, 64> condProb{};
+			};
+
+			static constexpr size_t kSkipCacheSlots = 4; // Keeps Read/Write BER countdowns independent
+			std::array<BerSkipEntry, kSkipCacheSlots> m_skipCache{};
+			uint8_t m_nextEvictSlot = 0;
+
+			[[gnu::always_inline]] inline BerSkipEntry& GetOrInitSkipEntry(double const* const ber,	const size_t countStart, const size_t bitDepth) noexcept {
+				for (size_t s = 0; s < kSkipCacheSlots; ++s) {
+					BerSkipEntry& e = this->m_skipCache[s];
+					if (__builtin_expect(
+							e.ber == ber && e.countStart == countStart && e.bitDepth == bitDepth, 1)) {
+						return e;
+					}
+				}
+				return this->PopulateSkipEntrySlow(ber, countStart, bitDepth);
+			}
+
+			IF_LSBDROPPED_ELSE(bool, void) InjectFault(uint8_t* const __restrict__ data, double const* const __restrict__ ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+
+			[[gnu::noinline, gnu::cold]] BerSkipEntry& PopulateSkipEntrySlow(double const* const ber, const size_t countStart, const size_t bitDepth) noexcept;
+
+			[[gnu::noinline, gnu::cold]] static uint64_t SampleConditionalBits(const BerSkipEntry& entry, double const* const __restrict__ ber) noexcept;
+		#else
+			struct UniformSkipEntry {
+				double ber                  = -1.0; // negative sentinel = unused slot
+				uint64_t bitsUntilNextFault = 0;    // used when useGeometric == true
+				double invLogSurvival       = 0.0;  // 1.0 / std::log1p(-ber)
+				uint64_t berThreshold       = 0;    // exact floor(ber * 2^64) for high BER
+				bool useGeometric           = true;
+			};
+
+			static constexpr size_t kSkipCacheSlots = 4; // Keeps Read/Write BER streams independent
+			std::array<UniformSkipEntry, kSkipCacheSlots> m_uniformSkipCache{};
+			uint8_t m_nextEvictSlot = 0;
+
+			[[gnu::always_inline]] inline UniformSkipEntry& GetOrInitUniformSkipEntry(const double ber) noexcept {
+				for (size_t s = 0; s < kSkipCacheSlots; ++s) {
+					UniformSkipEntry& e = this->m_uniformSkipCache[s];
+					if (__builtin_expect(e.ber == ber, 1)) {
+						return e;
+					}
+				}
+				return this->PopulateUniformSkipEntrySlow(ber);
+			}
+
+			IF_LSBDROPPED_ELSE(bool, void) InjectFault(uint8_t* const __restrict__ data, const double ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+
+			[[gnu::noinline, gnu::cold]] UniformSkipEntry& PopulateUniformSkipEntrySlow(const double ber) noexcept;
+
+			[[gnu::noinline, gnu::cold]] static uint64_t SampleUniformHits(UniformSkipEntry& entry, const size_t countStart, const size_t bitDepth) noexcept;
+		#endif
+
+		static FastRng64 fastRng;
+};
+
 class GranularFaultInjector : public FaultInjector {
 	protected:
 		std::uniform_int_distribution<size_t> m_instanceDistribution;

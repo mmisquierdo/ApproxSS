@@ -666,13 +666,15 @@ int main(const int argc, char* argv[]) {
 	std::cout << std::string(50, '#') << std::endl;
 	std::cout << "ApproxSS initial seed: " << starting_seed << std::endl;
 	
-	FaultInjector::generator[0] = std::default_random_engine{starting_seed};
+	FaultInjector::generator[0] = std::default_random_engine{starting_seed}; //TODO: fix this?
 	
 	std::uniform_int_distribution<unsigned int> dist(std::numeric_limits<unsigned int>::min(), std::numeric_limits<unsigned int>::max());
 
 	for (size_t i = 1; i < FaultInjector::genSize; ++i) {
 		FaultInjector::generator[i] = std::default_random_engine{dist(FaultInjector::generator[0])};
 	}
+
+	CustomInjector::FastRng64::SeedFastRng(starting_seed);
 
 	PintoolOutput::PrintPintoolConfiguration();
 	PintoolInput::ProcessInjectorConfiguration(InjectorConfigurationFile.Value());

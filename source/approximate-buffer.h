@@ -35,6 +35,8 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 			DistanceBasedFaultInjector m_faultInjector;
 		#elif GRANULAR_FAULT_INJECTOR
 			GranularFaultInjector m_faultInjector;
+		#elif CUSTOM_FAULT_INJECTOR
+			CustomInjector m_faultInjector;
 		#else
 			FaultInjector m_faultInjector;
 		#endif
