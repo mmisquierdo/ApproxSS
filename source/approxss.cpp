@@ -28,6 +28,9 @@
 
 // This function is called before every instruction is executed
 namespace TargetInstrumentation {
+
+	bool g_skipNonHeapChecks = false;
+
 	/* ===================================================================== */
 	/* Register functions to track										   	 */
 	/* ===================================================================== */
@@ -231,6 +234,8 @@ namespace TargetInstrumentation {
 	VOID Trace(TRACE trace, VOID* v) {
 		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
 
+		const bool skipNonHeap = g_skipNonHeapChecks /*&& ENABLE_SKIP_NON_HEAP_RANGE_CHECKS*/;
+
 		for (BBL bbl = TRACE_BblHead(trace); BBL_Valid(bbl); bbl = BBL_Next(bbl)) {
 			if (IsInMarkerRoutine(BBL_Address(bbl))) {
 				continue;
@@ -280,22 +285,65 @@ namespace TargetInstrumentation {
 					const BOOL   canBatch   = (!isPredicated && staticSize > 0);
 					const BOOL   isSimd     = (INS_MemoryOperandElementCount(ins, memOp) > 1);
 
-					if (isRead) {
-						const AFUNPTR thenFn = isSimd
-							? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
-							: (AFUNPTR)AccessHandler::HandleMemoryRead;
+					bool skipRangeCheck = false;
+					if (skipNonHeap) {
+						const UINT32 opIdx = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
+						const REG baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
 
+						// Per-operand filter: e.g., indirect `call *(%rax)` keeps the (%rax) read
+						// instrumented while skipping only the return-address push to (%rsp).
+						const bool isCallStackWrite = isWrite && !isRead && INS_IsCall(ins);
+						const bool isRetStackRead   = isRead && !isWrite && INS_IsRet(ins);
+						const bool isStackOrRip     = (baseReg == REG_STACK_PTR || baseReg == REG_INST_PTR);
+
+						skipRangeCheck = isCallStackWrite || isRetStackRead || isStackOrRip;
+					}
+
+					if (isRead) {
 						if (canBatch) {
 							bblReadBytes += staticSize;
-							INS_InsertIfPredicatedCall(
-								ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
-								IARG_FAST_ANALYSIS_CALL,
-								IARG_MEMORYOP_EA, memOp,
-							#if CAUTIOUS_RANGE_CHECK
-								IARG_MEMORYOP_SIZE, memOp,
-							#endif
-								IARG_END);
+							if (!skipRangeCheck) {
+								const AFUNPTR thenFn = isSimd
+									? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
+									: (AFUNPTR)AccessHandler::HandleMemoryRead;
+
+								INS_InsertIfPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_MEMORYOP_EA, memOp,
+								#if CAUTIOUS_RANGE_CHECK
+									IARG_UINT32, staticSize,
+								#endif
+									IARG_END);
+
+								INS_InsertThenCall(
+									ins, IPOINT_BEFORE, thenFn,
+									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+									IARG_MEMORYOP_EA, memOp,
+									IARG_UINT32, staticSize,
+									IARG_END);
+							}
+						} else if (skipRangeCheck) {
+							if (staticSize > 0) {
+								INS_InsertPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)AddBblRead,
+									IARG_FAST_ANALYSIS_CALL,
+									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+									IARG_UINT32, staticSize,
+									IARG_END);
+							} else {
+								INS_InsertPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)AddBblRead,
+									IARG_FAST_ANALYSIS_CALL,
+									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+									IARG_MEMORYOP_SIZE, memOp,
+									IARG_END);
+							}
 						} else {
+							const AFUNPTR thenFn = isSimd
+								? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
+								: (AFUNPTR)AccessHandler::HandleMemoryRead;
+
 							INS_InsertIfPredicatedCall(
 								ins, IPOINT_BEFORE, (AFUNPTR)CheckAndCountReadPred,
 								IARG_FAST_ANALYSIS_CALL,
@@ -304,35 +352,64 @@ namespace TargetInstrumentation {
 								IARG_MEMORYOP_SIZE, memOp,
 								IARG_EXECUTING,
 								IARG_END);
-						}
 
-						INS_InsertThenCall(
-							ins, IPOINT_BEFORE, thenFn,
-							IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-							IARG_MEMORYOP_EA, memOp,
-							IARG_MEMORYOP_SIZE, memOp,
-							IARG_END);
+							INS_InsertThenCall(
+								ins, IPOINT_BEFORE, thenFn,
+								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+								IARG_MEMORYOP_EA, memOp,
+								IARG_MEMORYOP_SIZE, memOp,
+								IARG_END);
+						}
 					}
 
 					// Note that in some architectures a single memory operand can be
 					// both read and written (for instance incl (%eax) on IA-32).
 					// In that case we instrument it once for read and once for write.
 					if (isWrite) {
-						const AFUNPTR thenFn = isSimd
-							? (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD
-							: (AFUNPTR)AccessHandler::HandleMemoryWrite;
-
 						if (canBatch) {
 							bblWriteBytes += staticSize;
-							INS_InsertIfPredicatedCall(
-								ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
-								IARG_FAST_ANALYSIS_CALL,
-								IARG_MEMORYOP_EA, memOp,
-							#if CAUTIOUS_RANGE_CHECK
-								IARG_MEMORYOP_SIZE, memOp,
-							#endif
-								IARG_END);
+							if (!skipRangeCheck) {
+								const AFUNPTR thenFn = isSimd
+									? (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD
+									: (AFUNPTR)AccessHandler::HandleMemoryWrite;
+
+								INS_InsertIfPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_MEMORYOP_EA, memOp,
+								#if CAUTIOUS_RANGE_CHECK
+									IARG_UINT32, staticSize,
+								#endif
+									IARG_END);
+
+								INS_InsertThenCall(
+									ins, IPOINT_BEFORE, thenFn,
+									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+									IARG_MEMORYOP_EA, memOp,
+									IARG_UINT32, staticSize,
+									IARG_END);
+							}
+						} else if (skipRangeCheck) {
+							if (staticSize > 0) {
+								INS_InsertPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)AddBblWrite,
+									IARG_FAST_ANALYSIS_CALL,
+									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+									IARG_UINT32, staticSize,
+									IARG_END);
+							} else {
+								INS_InsertPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)AddBblWrite,
+									IARG_FAST_ANALYSIS_CALL,
+									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+									IARG_MEMORYOP_SIZE, memOp,
+									IARG_END);
+							}
 						} else {
+							const AFUNPTR thenFn = isSimd
+								? (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD
+								: (AFUNPTR)AccessHandler::HandleMemoryWrite;
+
 							INS_InsertIfPredicatedCall(
 								ins, IPOINT_BEFORE, (AFUNPTR)CheckAndCountWritePred,
 								IARG_FAST_ANALYSIS_CALL,
@@ -341,14 +418,14 @@ namespace TargetInstrumentation {
 								IARG_MEMORYOP_SIZE, memOp,
 								IARG_EXECUTING,
 								IARG_END);
-						}
 
-						INS_InsertThenCall(
-							ins, IPOINT_BEFORE, thenFn,
-							IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-							IARG_MEMORYOP_EA, memOp,
-							IARG_MEMORYOP_SIZE, memOp,
-							IARG_END);
+							INS_InsertThenCall(
+								ins, IPOINT_BEFORE, thenFn,
+								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+								IARG_MEMORYOP_EA, memOp,
+								IARG_MEMORYOP_SIZE, memOp,
+								IARG_END);
+						}
 					}
 				}
 			}
@@ -623,11 +700,13 @@ INT32 Usage() {
 /* Commandline Switches 												*/
 /* ==================================================================== */
 
-KNOB<std::string> InjectorConfigurationFile(	KNOB_MODE_WRITEONCE, "pintool", "cfg", 	"", "specify the error injector configuration file");
-KNOB<std::string> EnergyProfileFile(			KNOB_MODE_WRITEONCE, "pintool", "pfl", 	"", "specify the energy consumption profile");
-KNOB<std::string> AccessOutputFile(				KNOB_MODE_WRITEONCE, "pintool", "aof", 	"", "specify the memory access output log");
-KNOB<std::string> EnergyConsumptionOutputFile(	KNOB_MODE_WRITEONCE, "pintool", "cof", 	"", "specify the energy consumpion output log");
-KNOB<std::string> RNGSeed(						KNOB_MODE_WRITEONCE, "pintool", "seed", "", "specify the initial (pseudo)random number generation seed (unsigned int)");
+KNOB<std::string> 	InjectorConfigurationFile(	KNOB_MODE_WRITEONCE, "pintool", "cfg", 	"", "specify the error injector configuration file");
+KNOB<std::string> 	EnergyProfileFile(			KNOB_MODE_WRITEONCE, "pintool", "pfl", 	"", "specify the energy consumption profile");
+KNOB<std::string> 	AccessOutputFile(			KNOB_MODE_WRITEONCE, "pintool", "aof", 	"", "specify the memory access output log");
+KNOB<std::string> 	EnergyConsumptionOutputFile(KNOB_MODE_WRITEONCE, "pintool", "cof", 	"", "specify the energy consumpion output log");
+KNOB<UINT32>	 	RNGSeed(					KNOB_MODE_WRITEONCE, "pintool", "seed", decstr(std::numeric_limits<UINT32>::max()), "specify the initial (pseudo)random number generation seed (unsigned int)");
+KNOB<BOOL> 		  	KnobSkipNonHeapChecks(		KNOB_MODE_WRITEONCE, "pintool", "skip_non_heap_checks", "0", "Skip target-range instrumentation on stack (RSP) and RIP-relative operands (keeps byte counts exact)");
+
 
 /* ==================================================================== */
 /* Main																	*/
@@ -646,18 +725,14 @@ int main(const int argc, char* argv[]) {
 	// Etc
 	srand((unsigned)getpid() * (unsigned)time(0));
 
-	unsigned int starting_seed;
+	const uint64_t starting_seed = (RNGSeed.Value() == std::numeric_limits<UINT32>::max()) ? std::random_device{}() : RNGSeed.Value();
 
-	if (!RNGSeed.Value().empty()) {
-		starting_seed = static_cast<unsigned int>(std::stoul(RNGSeed.Value()));
-	} else {
-		starting_seed = static_cast<unsigned int>(std::random_device{}());
-	}
+	TargetInstrumentation::g_skipNonHeapChecks = KnobSkipNonHeapChecks.Value();
 
 	std::cout << std::string(50, '#') << std::endl;
 	std::cout << "ApproxSS initial seed: " << starting_seed << std::endl;
 	
-	FaultInjector::generator[0] = std::default_random_engine{starting_seed}; //TODO: fix this?
+	FaultInjector::generator[0] = std::default_random_engine{static_cast<uint32_t>(starting_seed)}; //TODO: fix this?
 	
 	std::uniform_int_distribution<unsigned int> dist(std::numeric_limits<unsigned int>::min(), std::numeric_limits<unsigned int>::max());
 

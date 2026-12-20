@@ -81,6 +81,10 @@ constexpr size_t BYTE_SIZE = 8;
 	#define BUFFERS_LAYERED_COUNTER true
 #endif
 
+#ifndef ENABLE_SKIP_NON_HEAP_RANGE_CHECKS
+	#define ENABLE_SKIP_NON_HEAP_RANGE_CHECKS 1
+#endif
+
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #ifndef LSB_DROPPING //NOTE: BITS DROPPED ON WRITES ARE IRREVERSIBLE, EVEN AFTER REMOVAL, AS OTHER WRITE ERRORS
