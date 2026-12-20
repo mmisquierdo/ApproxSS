@@ -181,25 +181,16 @@ namespace TargetInstrumentation {
 	}
 
 	// Batched BBL total-byte updates (called at most once per BBL)
-	VOID PIN_FAST_ANALYSIS_CALL AddBblRead(
-		IF_PIN_LOCKED_COMMA(const THREADID tid)
-		const UINT32 readBytes)
-	{
+	VOID PIN_FAST_ANALYSIS_CALL AddBblRead(IF_PIN_LOCKED_COMMA(const THREADID tid) const UINT32 readBytes)	{
 		AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) readBytes);
 	}
 
-	VOID PIN_FAST_ANALYSIS_CALL AddBblWrite(
-		IF_PIN_LOCKED_COMMA(const THREADID tid)
-		const UINT32 writeBytes)
-	{
+	VOID PIN_FAST_ANALYSIS_CALL AddBblWrite(IF_PIN_LOCKED_COMMA(const THREADID tid) const UINT32 writeBytes)	{
 		AccessHandler::AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(tid) writeBytes);
 	}
 
-	VOID PIN_FAST_ANALYSIS_CALL AddBblBoth(
-		IF_PIN_LOCKED_COMMA(const THREADID tid) 
-		const UINT32 readBytes, 
-		const UINT32 writeBytes)
-	{
+	[[gnu::optimize("no-tree-slp-vectorize")]]
+	VOID PIN_FAST_ANALYSIS_CALL AddBblBoth(IF_PIN_LOCKED_COMMA(const THREADID tid) const UINT32 readBytes, const UINT32 writeBytes)	{
 		AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) readBytes);
 		AccessHandler::AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(tid) writeBytes);
 	}

@@ -66,14 +66,6 @@ VOID CheckAndForward(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT 
     #endif
 }
 
-    VOID AddTotalReadBytes(IF_PIN_LOCKED_COMMA(const THREADID threadId) const UINT32 size) {
-        g_accessCounter[AccessTypes::Read] += size;
-    }
-
-    VOID AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(const THREADID threadId) const UINT32 size) {
-        g_accessCounter[AccessTypes::Write] += size;
-    }
-
     VOID HandleMemoryReadSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT accessedAddress, const UINT32 accessSizeInBytes) {
         CheckAndForward<&BufferInterface::HandleMemoryReadSIMD>(IF_PIN_LOCKED_COMMA(threadId) accessedAddress, accessSizeInBytes IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
     }
