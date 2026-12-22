@@ -231,10 +231,10 @@ namespace TargetInstrumentation {
 		#endif
 	}
 
-	VOID Trace(TRACE trace, VOID* v) {
+VOID Trace(TRACE trace, VOID* v) {
 		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
 
-		const bool skipNonHeap = g_skipNonHeapChecks /*&& ENABLE_SKIP_NON_HEAP_RANGE_CHECKS*/;
+		const bool skipNonHeap = g_skipNonHeapChecks;
 
 		for (BBL bbl = TRACE_BblHead(trace); BBL_Valid(bbl); bbl = BBL_Next(bbl)) {
 			if (IsInMarkerRoutine(BBL_Address(bbl))) {
@@ -257,6 +257,8 @@ namespace TargetInstrumentation {
 				const BOOL isScattered  = INS_HasScatteredMemoryAccess(ins);
 
 				// Iterate over each memory operand of the instruction.
+				// Note: a single memory operand can be both read and written (e.g., incl (%eax)),
+				// in which case we account for and instrument both the read and the write.
 				for (UINT32 memOp = 0; memOp < memOperands; ++memOp) {
 					const BOOL isRead  = INS_MemoryOperandIsRead(ins, memOp);
 					const BOOL isWrite = INS_MemoryOperandIsWritten(ins, memOp);
@@ -283,63 +285,76 @@ namespace TargetInstrumentation {
 
 					const UINT32 staticSize = static_cast<UINT32>(INS_MemoryOperandSize(ins, memOp));
 					const BOOL   canBatch   = (!isPredicated && staticSize > 0);
-					const BOOL   isSimd     = (INS_MemoryOperandElementCount(ins, memOp) > 1);
 
-					bool skipRangeCheck = false;
-					if (skipNonHeap) {
-						const UINT32 opIdx = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
-						const REG baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
+					if (canBatch) {
+						if (isRead)  bblReadBytes  += staticSize;
+						if (isWrite) bblWriteBytes += staticSize;
 
-						// Per-operand filter: e.g., indirect `call *(%rax)` keeps the (%rax) read
-						// instrumented while skipping only the return-address push to (%rsp).
-						const bool isCallStackWrite = isWrite && !isRead && INS_IsCall(ins);
-						const bool isRetStackRead   = isRead && !isWrite && INS_IsRet(ins);
-						const bool isStackOrRip     = (baseReg == REG_STACK_PTR || baseReg == REG_INST_PTR);
-
-						skipRangeCheck = isCallStackWrite || isRetStackRead || isStackOrRip;
-					}
-
-					if (isRead) {
-						if (canBatch) {
-							bblReadBytes += staticSize;
-							if (!skipRangeCheck) {
-								const AFUNPTR thenFn = isSimd
-									? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
-									: (AFUNPTR)AccessHandler::HandleMemoryRead;
-
-								INS_InsertIfPredicatedCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
-									IARG_FAST_ANALYSIS_CALL,
-									IARG_MEMORYOP_EA, memOp,
-								#if CAUTIOUS_RANGE_CHECK
-									IARG_UINT32, staticSize,
-								#endif
-									IARG_END);
-
-								INS_InsertThenCall(
-									ins, IPOINT_BEFORE, thenFn,
-									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-									IARG_MEMORYOP_EA, memOp,
-									IARG_UINT32, staticSize,
-									IARG_END);
+						if (skipNonHeap) {
+							// Per-operand filter: e.g., indirect `call *(%rax)` keeps the (%rax) read
+							// instrumented while skipping only the return-address push to (%rsp).
+							const bool isCallStackWrite = isWrite && !isRead && INS_IsCall(ins);
+							const bool isRetStackRead   = isRead && !isWrite && INS_IsRet(ins);
+							if (isCallStackWrite || isRetStackRead) {
+								continue;
 							}
-						} else if (skipRangeCheck) {
-							if (staticSize > 0) {
-								INS_InsertPredicatedCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)AddBblRead,
-									IARG_FAST_ANALYSIS_CALL,
-									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-									IARG_UINT32, staticSize,
-									IARG_END);
-							} else {
-								INS_InsertPredicatedCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)AddBblRead,
-									IARG_FAST_ANALYSIS_CALL,
-									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-									IARG_MEMORYOP_SIZE, memOp,
-									IARG_END);
+
+							const UINT32 opIdx = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
+							const REG baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
+							if (baseReg == REG_STACK_PTR || baseReg == REG_INST_PTR) {
+								continue;
 							}
-						} else {
+						}
+
+						const BOOL isSimd = (INS_MemoryOperandElementCount(ins, memOp) > 1);
+
+						if (isRead) {
+							const AFUNPTR thenFn = isSimd
+								? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
+								: (AFUNPTR)AccessHandler::HandleMemoryRead;
+
+							INS_InsertIfCall(
+								ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
+								IARG_FAST_ANALYSIS_CALL,
+								IARG_MEMORYOP_EA, memOp,
+							#if CAUTIOUS_RANGE_CHECK
+								IARG_UINT32, staticSize,
+							#endif
+								IARG_END);
+
+							INS_InsertThenCall(
+								ins, IPOINT_BEFORE, thenFn,
+								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+								IARG_MEMORYOP_EA, memOp,
+								IARG_UINT32, staticSize,
+								IARG_END);
+						}
+
+						if (isWrite) {
+							const AFUNPTR thenFn = isSimd
+								? (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD
+								: (AFUNPTR)AccessHandler::HandleMemoryWrite;
+
+							INS_InsertIfCall(
+								ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
+								IARG_FAST_ANALYSIS_CALL,
+								IARG_MEMORYOP_EA, memOp,
+							#if CAUTIOUS_RANGE_CHECK
+								IARG_UINT32, staticSize,
+							#endif
+								IARG_END);
+
+							INS_InsertThenCall(
+								ins, IPOINT_BEFORE, thenFn,
+								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
+								IARG_MEMORYOP_EA, memOp,
+								IARG_UINT32, staticSize,
+								IARG_END);
+						}
+					} else {
+						const BOOL isSimd = (INS_MemoryOperandElementCount(ins, memOp) > 1);
+
+						if (isRead) {
 							const AFUNPTR thenFn = isSimd
 								? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
 								: (AFUNPTR)AccessHandler::HandleMemoryRead;
@@ -360,52 +375,8 @@ namespace TargetInstrumentation {
 								IARG_MEMORYOP_SIZE, memOp,
 								IARG_END);
 						}
-					}
 
-					// Note that in some architectures a single memory operand can be
-					// both read and written (for instance incl (%eax) on IA-32).
-					// In that case we instrument it once for read and once for write.
-					if (isWrite) {
-						if (canBatch) {
-							bblWriteBytes += staticSize;
-							if (!skipRangeCheck) {
-								const AFUNPTR thenFn = isSimd
-									? (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD
-									: (AFUNPTR)AccessHandler::HandleMemoryWrite;
-
-								INS_InsertIfPredicatedCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
-									IARG_FAST_ANALYSIS_CALL,
-									IARG_MEMORYOP_EA, memOp,
-								#if CAUTIOUS_RANGE_CHECK
-									IARG_UINT32, staticSize,
-								#endif
-									IARG_END);
-
-								INS_InsertThenCall(
-									ins, IPOINT_BEFORE, thenFn,
-									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-									IARG_MEMORYOP_EA, memOp,
-									IARG_UINT32, staticSize,
-									IARG_END);
-							}
-						} else if (skipRangeCheck) {
-							if (staticSize > 0) {
-								INS_InsertPredicatedCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)AddBblWrite,
-									IARG_FAST_ANALYSIS_CALL,
-									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-									IARG_UINT32, staticSize,
-									IARG_END);
-							} else {
-								INS_InsertPredicatedCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)AddBblWrite,
-									IARG_FAST_ANALYSIS_CALL,
-									IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
-									IARG_MEMORYOP_SIZE, memOp,
-									IARG_END);
-							}
-						} else {
+						if (isWrite) {
 							const AFUNPTR thenFn = isSimd
 								? (AFUNPTR)AccessHandler::HandleMemoryWriteSIMD
 								: (AFUNPTR)AccessHandler::HandleMemoryWrite;
@@ -552,7 +523,7 @@ namespace PintoolOutput {
 			const AccessCounter& accessLayer = layerInfo.first;
 			const std::vector<int64_t>& layerLevels = layerInfo.second;
 
-			const bool all_zeros = std::all_of(std::begin(accessLayer), std::end(accessLayer), [](const int i){ return i == 0;});
+			const bool all_zeros = std::all_of(std::begin(accessLayer), std::end(accessLayer), [](const auto i){ return i == 0;});
 
 			if (all_zeros) {
 				continue;
