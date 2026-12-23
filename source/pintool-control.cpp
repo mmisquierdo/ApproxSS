@@ -134,7 +134,9 @@ namespace PintoolControl {
             StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
         }
         #if BUFFERS_LAYERED_COUNTER
-            StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+            if (!TargetInstrumentation::g_disableTargetMemCount) {
+                StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+            }
         #endif
 
         g_layerHashes.push(g_sequenceHash);
@@ -155,7 +157,9 @@ namespace PintoolControl {
             StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
         }
         #if BUFFERS_LAYERED_COUNTER
-            StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+            if (!TargetInstrumentation::g_disableTargetMemCount) {
+                StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+            }
         #endif
 
         g_sequenceHash = g_layerHashes.top();

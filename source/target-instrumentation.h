@@ -8,6 +8,7 @@ namespace TargetInstrumentation {
 
 	bool g_skipNonHeapChecks = false;
 	bool g_disableOverallMemCount = false;
+    bool g_disableTargetMemCount = false;
 
 	/* ===================================================================== */
 	/* Register functions to track										   	 */

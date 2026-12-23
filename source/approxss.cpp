@@ -222,7 +222,9 @@ namespace PintoolOutput {
 			StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
 		}
 		#if BUFFERS_LAYERED_COUNTER
-			StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+			if (!TargetInstrumentation::g_disableTargetMemCount) {
+				StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+			}
 		#endif
 		g_levels.pop_back();
 
@@ -273,7 +275,9 @@ KNOB<std::string> 	AccessOutputFile(			KNOB_MODE_WRITEONCE, "pintool", "aof", 	"
 KNOB<std::string> 	EnergyConsumptionOutputFile(KNOB_MODE_WRITEONCE, "pintool", "cof", 	"", "specify the energy consumpion output log");
 KNOB<UINT32>	 	RNGSeed(					KNOB_MODE_WRITEONCE, "pintool", "seed", decstr(std::numeric_limits<UINT32>::max()), "specify the initial (pseudo)random number generation seed (unsigned int)");
 KNOB<BOOL> 		  	KnobSkipNonHeapChecks(		KNOB_MODE_WRITEONCE, "pintool", "skip_non_heap_checks", "0", "Skip target-range instrumentation on stack (RSP) and RIP-relative operands (keeps byte counts exact)");
-KNOB<BOOL> 			KnobDisableOverallMemCount(	KNOB_MODE_WRITEONCE, "pintool", "disable_overall_mem_count", "0", "Disable total read/write byte counting in Trace (keeps fault injection active)");
+KNOB<BOOL> 			KnobDisableOverallMemCount(	KNOB_MODE_WRITEONCE, "pintool", "disable_overall_mem_count", "0", "Disable total read/write byte counting in Trace");
+KNOB<BOOL> 			KnobDisableTargetMemCount(	KNOB_MODE_WRITEONCE, "pintool", "disable_target_mem_count", "0", "Disable read/write byte counting from approximated target buffers");
+
 
 /* ==================================================================== */
 /* Main																	*/
@@ -294,8 +298,9 @@ int main(const int argc, char* argv[]) {
 
 	const uint64_t starting_seed = (RNGSeed.Value() == std::numeric_limits<UINT32>::max()) ? std::random_device{}() : RNGSeed.Value();
 
-	TargetInstrumentation::g_skipNonHeapChecks = KnobSkipNonHeapChecks.Value();
-	TargetInstrumentation::g_disableOverallMemCount = KnobDisableOverallMemCount.Value();
+	TargetInstrumentation::g_skipNonHeapChecks		= KnobSkipNonHeapChecks.Value();
+	TargetInstrumentation::g_disableOverallMemCount	= KnobDisableOverallMemCount.Value();
+	TargetInstrumentation::g_disableTargetMemCount	= KnobDisableTargetMemCount.Value();
 
 	std::cout << std::string(50, '#') << std::endl;
 	std::cout << "ApproxSS initial seed: " << starting_seed << std::endl;
