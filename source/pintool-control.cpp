@@ -121,7 +121,7 @@ namespace PintoolControl {
         SET_ACCESS_INSTRUMENTATION_STATUS(false)
     }
 
-    VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level) {
+   VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level) {
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
         #else
@@ -131,17 +131,15 @@ namespace PintoolControl {
         tdata.m_level++;
 
         if (!TargetInstrumentation::g_disableOverallMemCount) {
-            StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+            g_layerTrie.FlushOverall(g_accessCounter);
         }
         #if BUFFERS_LAYERED_COUNTER
             if (!TargetInstrumentation::g_disableTargetMemCount) {
-                StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+                g_layerTrie.FlushBuffers(g_buffersAccessCounter);
             }
         #endif
 
-        g_layerHashes.push(g_sequenceHash);
-        g_levels.push_back(level);
-        g_sequenceHash = HashValue(level, g_sequenceHash);
+        g_layerTrie.StartLevel(level);
     }
 
     VOID end_level(IF_PIN_LOCKED(const THREADID threadId)) {
@@ -154,17 +152,15 @@ namespace PintoolControl {
         tdata.m_level--;
 
         if (!TargetInstrumentation::g_disableOverallMemCount) {
-            StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+            g_layerTrie.FlushOverall(g_accessCounter);
         }
         #if BUFFERS_LAYERED_COUNTER
             if (!TargetInstrumentation::g_disableTargetMemCount) {
-                StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
+                g_layerTrie.FlushBuffers(g_buffersAccessCounter);
             }
         #endif
 
-        g_sequenceHash = g_layerHashes.top();
-        g_layerHashes.pop();
-        g_levels.pop_back();
+        g_layerTrie.EndLevel();
     }
 
     VOID next_period(const bool isLinearIncrement, const int64_t orNewSetValue) {

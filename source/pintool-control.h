@@ -3,6 +3,7 @@
 
 #include "approx-globals.h"
 #include "thread-control.h"
+#include "target-instrumentation.h"
 
 namespace PintoolControl {
     extern GeneralBuffers g_generalBuffers;

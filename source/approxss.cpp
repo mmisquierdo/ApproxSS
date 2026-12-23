@@ -25,6 +25,7 @@
 #include "pintool-control.h"
 #include "access-handler.h"
 #include "target-instrumentation.h"
+#include "layered-access.h"
 
 namespace PintoolOutput {
 	std::ofstream accessLog;
@@ -83,7 +84,7 @@ namespace PintoolOutput {
 
 		//PintoolControl::g_mainThreadControl.clear();
 		PintoolControl::g_generalBuffers.clear();
-		TargetInstrumentation::g_markerRanges.clear();
+		//TargetInstrumentation::g_markerRanges.clear();
 		g_injectorConfigurations.clear();
 	}
 
@@ -179,10 +180,18 @@ namespace PintoolOutput {
 			PintoolOutput::accessLog << "Total Errors Injected: " << (totalInjections) << std::endl;
 		#endif
 
-		WriteDownLayeredAccesses(PintoolOutput::accessLog, g_layeredAccesses, "Overall Application Layered Access");
+		if (!TargetInstrumentation::g_disableOverallMemCount) {
+			LayeredAccess overallAccess;
+			g_layerTrie.ExportOverallToMap(overallAccess);
+			WriteDownLayeredAccesses(PintoolOutput::accessLog, overallAccess, "Overall Application Layered Access");
+		}
 
 		#if BUFFERS_LAYERED_COUNTER
-			WriteDownLayeredAccesses(PintoolOutput::accessLog, g_buffersLayeredAccesses, "Instrumented Buffers Layered Access");
+			if (!TargetInstrumentation::g_disableTargetMemCount) {
+				LayeredAccess targetAccess;
+				g_layerTrie.ExportBuffersToMap(targetAccess);
+				WriteDownLayeredAccesses(PintoolOutput::accessLog, targetAccess, "Instrumented Buffers Layered Access");
+			}
 		#endif
 
 		PintoolOutput::accessLog.close();
@@ -219,14 +228,14 @@ namespace PintoolOutput {
 
 	VOID Fini(const INT32 code, VOID* v) {
 		if (!TargetInstrumentation::g_disableOverallMemCount) {
-			StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
-		}
-		#if BUFFERS_LAYERED_COUNTER
-			if (!TargetInstrumentation::g_disableTargetMemCount) {
-				StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
-			}
-		#endif
-		g_levels.pop_back();
+            g_layerTrie.FlushOverall(g_accessCounter);
+        }
+        #if BUFFERS_LAYERED_COUNTER
+            if (!TargetInstrumentation::g_disableTargetMemCount) {
+                g_layerTrie.FlushBuffers(g_buffersAccessCounter);
+            }
+        #endif
+        g_layerTrie.EndLevel();
 
 		std::cout << "\nFinal Level: " << PintoolControl::g_mainThreadControl.m_level << std::endl; //" - "; //TODO: do this per thread later!!!
 		std::cout << std::endl;
@@ -290,8 +299,7 @@ int main(const int argc, char* argv[]) {
 	if (PIN_Init(argc, argv)) return Usage();
 
 	// Initialize ApproxSS access tracking structures
-	g_levels.push_back(-1);
-	g_sequenceHash = HashValue(g_levels.back());
+	g_layerTrie.StartLevel(-1);
 
 	// Etc
 	srand((unsigned)getpid() * (unsigned)time(0));

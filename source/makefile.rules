@@ -128,7 +128,15 @@ $(OBJDIR)approxss$(OBJ_SUFFIX): approxss.cpp compiling-options.h
 	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Ofast -flto=auto $(COMP_OBJ)$@ $<
 
 # Build the intermediate object file.
-$(OBJDIR)approx-globals$(OBJ_SUFFIX): approx-globals.cpp approx-globals.h compiling-options.h configuration-input.h approximate-buffer.h approximate-buffer-map-record.h approximate-buffer-array-record.h
+$(OBJDIR)layered-access$(OBJ_SUFFIX): layered-access.cpp compiling-options.h
+	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Ofast -flto=auto $(COMP_OBJ)$@ $<
+
+# Build the intermediate object file.
+$(OBJDIR)target-instrumentation$(OBJ_SUFFIX): target-instrumentation.cpp compiling-options.h pintool-control.h access-handler.h
+	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Ofast -flto=auto $(COMP_OBJ)$@ $<
+
+# Build the intermediate object file.
+$(OBJDIR)approx-globals$(OBJ_SUFFIX): approx-globals.cpp approx-globals.h compiling-options.h configuration-input.h approximate-buffer.h approximate-buffer-map-record.h approximate-buffer-array-record.h layered-access.h
 	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
 
 # Build the intermediate object file.
@@ -136,7 +144,7 @@ $(OBJDIR)thread-control$(OBJ_SUFFIX): thread-control.cpp thread-control.h approx
 	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
 
 # Build the intermediate object file.
-$(OBJDIR)pintool-control$(OBJ_SUFFIX): pintool-control.cpp pintool-control.h thread-control.h approx-globals.h
+$(OBJDIR)pintool-control$(OBJ_SUFFIX): pintool-control.cpp pintool-control.h thread-control.h approx-globals.h target-instrumentation.h
 	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
 
 # Build the intermediate object file.
@@ -144,5 +152,6 @@ $(OBJDIR)access-handler$(OBJ_SUFFIX): access-handler.cpp access-handler.h pintoo
 	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
 
 # Build the tool as a dll (shared object).
-$(OBJDIR)approxss$(PINTOOL_SUFFIX): $(OBJDIR)approxss$(OBJ_SUFFIX) range.h $(OBJDIR)injector-configuration$(OBJ_SUFFIX) injector-configuration.h $(OBJDIR)consumption-profile$(OBJ_SUFFIX) consumption-profile.h $(OBJDIR)fault-injector$(OBJ_SUFFIX) fault-injector.h $(OBJDIR)tracking-buffer$(OBJ_SUFFIX) tracking-buffer.h buffer-interface.h $(OBJDIR)approximate-buffer$(OBJ_SUFFIX) approximate-buffer.h $(OBJDIR)precise-buffer$(OBJ_SUFFIX) precise-buffer.h $(OBJDIR)approximate-buffer-map-record$(OBJ_SUFFIX) approximate-buffer-map-record.h $(OBJDIR)approximate-buffer-array-record$(OBJ_SUFFIX) approximate-buffer-array-record.h $(OBJDIR)configuration-input$(OBJ_SUFFIX) configuration-input.h $(OBJDIR)period-log$(OBJ_SUFFIX) period-log.h compiling-options.h $(OBJDIR)approx-globals$(OBJ_SUFFIX) approx-globals.h $(OBJDIR)thread-control$(OBJ_SUFFIX) thread-control.h $(OBJDIR)pintool-control$(OBJ_SUFFIX) pintool-control.h $(OBJDIR)access-handler$(OBJ_SUFFIX) access-handler.h target-instrumentation.h
+$(OBJDIR)approxss$(PINTOOL_SUFFIX): $(OBJDIR)approxss$(OBJ_SUFFIX) range.h $(OBJDIR)injector-configuration$(OBJ_SUFFIX) injector-configuration.h $(OBJDIR)consumption-profile$(OBJ_SUFFIX) consumption-profile.h $(OBJDIR)fault-injector$(OBJ_SUFFIX) fault-injector.h $(OBJDIR)tracking-buffer$(OBJ_SUFFIX) tracking-buffer.h buffer-interface.h $(OBJDIR)approximate-buffer$(OBJ_SUFFIX) approximate-buffer.h $(OBJDIR)precise-buffer$(OBJ_SUFFIX) precise-buffer.h $(OBJDIR)approximate-buffer-map-record$(OBJ_SUFFIX) approximate-buffer-map-record.h $(OBJDIR)approximate-buffer-array-record$(OBJ_SUFFIX) approximate-buffer-array-record.h $(OBJDIR)configuration-input$(OBJ_SUFFIX) configuration-input.h $(OBJDIR)period-log$(OBJ_SUFFIX) period-log.h compiling-options.h $(OBJDIR)approx-globals$(OBJ_SUFFIX) approx-globals.h $(OBJDIR)thread-control$(OBJ_SUFFIX) thread-control.h $(OBJDIR)pintool-control$(OBJ_SUFFIX) pintool-control.h $(OBJDIR)access-handler$(OBJ_SUFFIX) access-handler.h $(OBJDIR)layered-access$(OBJ_SUFFIX) layered-access.h $(OBJDIR)target-instrumentation$(OBJ_SUFFIX) target-instrumentation.h
 	$(TOOL_LINKER) $(TOOL_LDFLAGS_NOOPT) -Wpedantic -Ofast -flto=auto $(LINK_EXE)$@ $(^:%.h=) $(TOOL_LPATHS) $(TOOL_LIBS)
+	

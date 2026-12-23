@@ -15,10 +15,7 @@
 #include "precise-buffer.h"
 #include "approximate-buffer-map-record.h"
 #include "approximate-buffer-array-record.h"
-
-// --- Types ---
-typedef std::array<uint64_t, AccessTypes::Size> AccessCounter;
-typedef std::map<int64_t, std::pair<AccessCounter, std::vector<int64_t>>> LayeredAccess; //<hash, <counter, layer list>>
+#include "layered-access.h"
 
 #if LONG_TERM_BUFFER
     typedef ApproximateBufferArrayRecord ChosenTermApproximateBuffer;
@@ -54,17 +51,18 @@ typedef std::map<GeneralBufferRecord, const std::unique_ptr<BufferInterface>> Ge
 #endif
 
 // --- Extern Globals (Declarations Only) ---
-extern std::vector<int64_t> g_levels;
-extern int64_t g_sequenceHash;
-extern std::stack<int64_t> g_layerHashes;
-extern LayeredAccess g_layeredAccesses;
+//extern std::vector<int64_t> g_levels;
+//extern int64_t g_sequenceHash;
+//extern std::stack<int64_t> g_layerHashes;
+//extern LayeredAccess g_layeredAccesses;
 extern AccessCounter g_accessCounter;
+extern AccessLayerTrie g_layerTrie;
 
 extern uint64_t g_injectionCalls;
 extern int64_t g_currentPeriod;
 
 #if BUFFERS_LAYERED_COUNTER
-    extern LayeredAccess g_buffersLayeredAccesses;
+    //extern LayeredAccess g_buffersLayeredAccesses;
     extern AccessCounter g_buffersAccessCounter;
 #endif
 
@@ -75,13 +73,5 @@ extern int64_t g_currentPeriod;
 
 extern InjectorConfigurationMap g_injectorConfigurations;
 extern ConsumptionProfileMap g_consumptionProfiles;
-
-// --- Helper Functions ---
-inline int64_t HashValue(const int64_t value, const int64_t previous = 0) {
-    return previous ^ (value + 0x9E3779B97F4A7C15 + (previous << 6) + (previous >> 2));
-}
-
-std::string StringifyLevels(const std::vector<int64_t>& layers);
-void StoreAccessLayer(LayeredAccess& layeredAccess, AccessCounter& accessCounter, const std::vector<int64_t>& levels, const int64_t sequenceHash);
 
 #endif /* APPROX_GLOBALS_H */
