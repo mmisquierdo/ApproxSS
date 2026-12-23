@@ -14,17 +14,18 @@ namespace PintoolControl {
         extern ThreadControlMap threadControlMap;  
     #endif
 
-    #if MULTIPLE_ACTIVE_BUFFERS
-        extern ADDRINT g_minimum_address;
-
+    struct alignas(64) TargetBounds {
+        ADDRINT minimum_address = UINTPTR_MAX;
         #if !CAUTIOUS_RANGE_CHECK
-            extern ADDRINT g_span;
+            ADDRINT span = 0;
         #else
-            extern ADDRINT g_maximum_address;
+            ADDRINT maximum_address = 0;
         #endif
+    };
+
+    extern TargetBounds g_targetBounds;
         
-        VOID SyncBounds();
-    #endif
+    VOID SyncBounds();
 
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId));
     VOID disable_global_injection(IF_PIN_LOCKED(const THREADID threadId));

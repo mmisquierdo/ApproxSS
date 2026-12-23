@@ -81,12 +81,14 @@ class GeneralBufferTable {
         void Rehash(size_t newCap);
 
     public:
-
-        explicit GeneralBufferTable(size_t initialCap = 2048);
+        GeneralBufferTable() = default;
+        explicit GeneralBufferTable(size_t initialCap);
         ~GeneralBufferTable();
 
         GeneralBufferTable(const GeneralBufferTable&)            = delete;
         GeneralBufferTable& operator=(const GeneralBufferTable&) = delete;
+
+        void Reserve(size_t initialCap = 8192);
 
         inline BufferInterface* Find(const GeneralBufferKey& key) {
             if (__builtin_expect(m_mruVal[0] != nullptr && m_mruKey[0] == key, 1)) {
@@ -96,6 +98,9 @@ class GeneralBufferTable {
             if (m_mruVal[1] != nullptr && m_mruKey[1] == key) {
                 m_mruRecent = 1;
                 return m_mruVal[1];
+            }
+            if (__builtin_expect(m_slots.empty(), 0)) {
+                return nullptr;
             }
 
             size_t idx = HashKey(key) & m_mask;

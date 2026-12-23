@@ -150,9 +150,9 @@ namespace TargetInstrumentation {
 
 	static ADDRINT PIN_FAST_ANALYSIS_CALL IsInTargetRange(const ADDRINT ea IF_COMMA_CAUTIOUS_RANGE_CHECK(const UINT32 size)) {
 		#if !CAUTIOUS_RANGE_CHECK
-			return (ea - PintoolControl::g_minimum_address) < PintoolControl::g_span;
+			return (ea - PintoolControl::g_targetBounds.minimum_address) < PintoolControl::g_targetBounds.span;
 		#else
-			return (ea < PintoolControl::g_maximum_address) & ((ea + size) > PintoolControl::g_minimum_address);
+			return (ea < PintoolControl::g_targetBounds.maximum_address) & ((ea + size) > PintoolControl::g_targetBounds.minimum_address);
 		#endif
 	}
 
@@ -177,9 +177,9 @@ namespace TargetInstrumentation {
 		AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) (size & mask));
 
 		#if !CAUTIOUS_RANGE_CHECK
-			return (ea - PintoolControl::g_minimum_address) < PintoolControl::g_span;
+			return (ea - PintoolControl::g_targetBounds.minimum_address) < PintoolControl::g_targetBounds.span;
 		#else
-			return (ea < PintoolControl::g_maximum_address) & ((ea + size) > PintoolControl::g_minimum_address);
+			return (ea < PintoolControl::g_targetBounds.maximum_address) & ((ea + size) > PintoolControl::g_targetBounds.minimum_address);
 		#endif
 	}
 
@@ -188,9 +188,9 @@ namespace TargetInstrumentation {
 		AccessHandler::AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(tid) (size & mask));
 
 		#if !CAUTIOUS_RANGE_CHECK
-			return (ea - PintoolControl::g_minimum_address) < PintoolControl::g_span;
+			return (ea - PintoolControl::g_targetBounds.minimum_address) < PintoolControl::g_targetBounds.span;
 		#else
-			return (ea < PintoolControl::g_maximum_address) & ((ea + size) > PintoolControl::g_minimum_address);
+			return (ea < PintoolControl::g_targetBounds.maximum_address) & ((ea + size) > PintoolControl::g_targetBounds.minimum_address);
 		#endif
 	}
 

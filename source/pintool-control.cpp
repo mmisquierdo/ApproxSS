@@ -10,14 +10,9 @@ namespace PintoolControl {
         static PIN_LOCK tcMap_lock;
     #endif
 
-    #if MULTIPLE_ACTIVE_BUFFERS
-        ADDRINT g_minimum_address       = 0;
-        #if !CAUTIOUS_RANGE_CHECK
-            ADDRINT g_span              = 0;
-        #else
-            ADDRINT g_maximum_address   = 0;
-        #endif
+    TargetBounds g_targetBounds;
 
+    #if MULTIPLE_ACTIVE_BUFFERS
         #if VECTOR_LOOKUP
             VOID SyncBounds() {
                 ADDRINT minAddress;
@@ -27,10 +22,10 @@ namespace PintoolControl {
                     const ActiveBuffers& buffers = g_mainThreadControl.m_activeBuffers;
                     if (buffers.empty()) {
                         #if !CAUTIOUS_RANGE_CHECK
-                            g_span = 0; // (ea - g_minimum_address) < 0 is always false for unsigned ADDRINT
+                            g_targetBounds.span = 0; // (ea - g_minimum_address) < 0 is always false for unsigned ADDRINT
                         #else
-                            g_minimum_address = 0;
-                            g_maximum_address = 0;
+                            g_targetBounds.minimum_address = UINTPTR_MAX;
+                            g_targetBounds.maximum_address = 0;
                         #endif
                         return;
                     }
@@ -46,10 +41,10 @@ namespace PintoolControl {
                 #else
                     if (!g_mainThreadControl.m_activeBuffer) {
                         #if !CAUTIOUS_RANGE_CHECK
-                            g_span = 0;
+                            g_targetBounds.span = 0;
                         #else
-                            g_minimum_address = 0;
-                            g_maximum_address = 0;
+                            g_targetBounds.minimum_address = UINTPTR_MAX;
+                            g_targetBounds.maximum_address = 0;
                         #endif
                         return;
                     }
@@ -59,40 +54,40 @@ namespace PintoolControl {
                     maxAddress = r.final();
                 #endif
 
-                g_minimum_address = minAddress;
+                g_targetBounds.minimum_address = minAddress;
                 #if !CAUTIOUS_RANGE_CHECK
-                    g_span = maxAddress - minAddress;
+                    g_targetBounds.span = maxAddress - minAddress;
                 #else
-                    g_maximum_address = maxAddress;
+                    g_targetBounds.maximum_address = maxAddress;
                 #endif
             }
         #else
             VOID SyncBounds() { //TODO: make thread-safe?
                 #if MULTIPLE_ACTIVE_BUFFERS
                     if (g_mainThreadControl.m_activeBuffers.empty()) {
-                        g_span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
+                        g_targetBounds.span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
                         return;
                     }
                 #else
                     if (!g_mainThreadControl.m_activeBuffer) {
-                        g_span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
+                        g_targetBounds.span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
                         return;
                     }
                 #endif
 
                 #if MULTIPLE_ACTIVE_BUFFERS
-                    g_minimum_address = g_mainThreadControl.m_activeBuffers.cbegin()->first.initial();
+                    g_targetBounds.minimum_address = g_mainThreadControl.m_activeBuffers.cbegin()->first.initial();
                     const ADDRINT finalAddress = g_mainThreadControl.m_activeBuffers.rbegin()->first.final(); //rbegin is the lastElement
                 #else
                     const BufferInterface& r = *(g_mainThreadControl.m_activeBuffer);
-                    g_minimum_address = r.initial();
+                    g_targetBounds.minimum_address = r.initial();
                     const ADDRINT finalAddress = r.final();
                 #endif
                 
                 #if !CAUTIOUS_RANGE_CHECK
-                    g_span = finalAddress - g_minimum_address;
+                    g_span = finalAddress - g_targetBounds.minimum_address;
                 #else
-                    g_maximum_address = finalAddress;
+                    g_targetBounds.maximum_address = finalAddress;
                 #endif
             }
         #endif
@@ -449,5 +444,5 @@ namespace PintoolControl {
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
     }
-        
+
 }

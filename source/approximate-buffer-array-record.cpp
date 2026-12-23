@@ -211,7 +211,6 @@ bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 		return true;
 	}
 
-	
 }
 
 //WAS LOCKED

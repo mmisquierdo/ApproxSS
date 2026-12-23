@@ -303,6 +303,8 @@ int main(const int argc, char* argv[]) {
 	// Initialize ApproxSS access tracking structures
 	g_layerTrie.StartLevel(-1);
 
+	PintoolControl::g_generalBuffers.Reserve();
+
 	// Etc
 	srand((unsigned)getpid() * (unsigned)time(0));
 
