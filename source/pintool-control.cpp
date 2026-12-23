@@ -130,7 +130,9 @@ namespace PintoolControl {
 
         tdata.m_level++;
 
-        StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+        if (!TargetInstrumentation::g_disableOverallMemCount) {
+            StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+        }
         #if BUFFERS_LAYERED_COUNTER
             StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
         #endif
@@ -149,7 +151,9 @@ namespace PintoolControl {
 
         tdata.m_level--;
 
-        StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+        if (!TargetInstrumentation::g_disableOverallMemCount) {
+            StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+        }
         #if BUFFERS_LAYERED_COUNTER
             StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
         #endif

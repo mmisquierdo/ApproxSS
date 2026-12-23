@@ -218,16 +218,15 @@ namespace PintoolOutput {
 	}
 
 	VOID Fini(const INT32 code, VOID* v) {
-		StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+		if (!TargetInstrumentation::g_disableOverallMemCount) {
+			StoreAccessLayer(g_layeredAccesses, g_accessCounter, g_levels, g_sequenceHash);
+		}
 		#if BUFFERS_LAYERED_COUNTER
 			StoreAccessLayer(g_buffersLayeredAccesses, g_buffersAccessCounter, g_levels, g_sequenceHash);
 		#endif
 		g_levels.pop_back();
 
 		std::cout << "\nFinal Level: " << PintoolControl::g_mainThreadControl.m_level << std::endl; //" - "; //TODO: do this per thread later!!!
-		/*for (const auto& l : levels) {
-			std::cout << " " << l << ";";
-		} */
 		std::cout << std::endl;
 
 		std::cout << "ApproxSS Fini: " << PintoolControl::g_mainThreadControl.HowManyActiveBuffers() << " buffer(s) still active at Fini." << std::endl;
