@@ -83,7 +83,7 @@ namespace PintoolOutput {
 		#endif
 
 		//PintoolControl::g_mainThreadControl.clear();
-		PintoolControl::g_generalBuffers.clear();
+		//PintoolControl::g_generalBuffers.clear();
 		//TargetInstrumentation::g_markerRanges.clear();
 		g_injectorConfigurations.clear();
 	}
@@ -148,7 +148,8 @@ namespace PintoolOutput {
 		std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size> totalTargetAccessesBytes;
 		std::fill_n(&(totalTargetAccessesBytes[0][0]), AccessPrecision::Size * AccessTypes::Size, 0);
 
-		for (const auto& [_, approxBuffer] : PintoolControl::g_generalBuffers) { 
+		for (const GeneralBufferTable::Slot* slot : PintoolControl::g_generalBuffers.SortedEntries()) {
+			const auto& approxBuffer = slot->value;
 			approxBuffer->WriteAccessLogToFile(PintoolOutput::accessLog, totalTargetAccessesBytes, totalTargetInjections);
 		}
 
@@ -204,7 +205,8 @@ namespace PintoolOutput {
 		//PintoolOutput::energyConsumptionLog.setf(std::ios::fixed);
 		//PintoolOutput::energyConsumptionLog.precision(2);
 
-		for (const auto& [_, approxBuffer] : PintoolControl::g_generalBuffers) { 
+		for (const GeneralBufferTable::Slot* slot : PintoolControl::g_generalBuffers.SortedEntries()) {
+			const auto& approxBuffer = slot->value;
 			const int64_t configurationId = approxBuffer->GetConfigurationId();
 			const ConsumptionProfileMap::const_iterator profileIt = g_consumptionProfiles.find(configurationId);
 

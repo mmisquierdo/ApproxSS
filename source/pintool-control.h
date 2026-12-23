@@ -4,9 +4,10 @@
 #include "approx-globals.h"
 #include "thread-control.h"
 #include "target-instrumentation.h"
+#include "general-buffer-table.h"
 
 namespace PintoolControl {
-    extern GeneralBuffers g_generalBuffers;
+    extern GeneralBufferTable g_generalBuffers;
     extern ThreadControl g_mainThreadControl;
 
     #if PIN_LOCKED 

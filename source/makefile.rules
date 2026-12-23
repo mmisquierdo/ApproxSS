@@ -78,80 +78,50 @@ SANITY_SUBSET := $(TEST_TOOL_ROOTS) $(TEST_ROOTS)
 # This section contains the build rules for all binaries that have special build rules.
 # See makefile.default.rules for the default build rules.
 
-# Build the intermediate object file.
+APPROXSS_SRCS := \
+	approxss.cpp \
+	access-handler.cpp \
+	approx-globals.cpp \
+	approximate-buffer.cpp \
+	approximate-buffer-array-record.cpp \
+	approximate-buffer-map-record.cpp \
+	configuration-input.cpp \
+	consumption-profile.cpp \
+	fault-injector.cpp \
+	injector-configuration.cpp \
+	period-log.cpp \
+	pintool-control.cpp \
+	precise-buffer.cpp \
+	thread-control.cpp \
+	tracking-buffer.cpp \
+	layered-access.cpp	\
+	target-instrumentation.cpp \
+	general-buffer-table.cpp
+#	range.cpp
 
-# Build the intermediate object file.
-#$(OBJDIR)range$(OBJ_SUFFIX): range.cpp range.h compiling-options.h
-#	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
+APPROXSS_OBJS := $(patsubst %.cpp,$(OBJDIR)%$(OBJ_SUFFIX),$(APPROXSS_SRCS))
+APPROXSS_DEPS := $(APPROXSS_OBJS:$(OBJ_SUFFIX)=.d)
 
-$(OBJDIR)fault-injector$(OBJ_SUFFIX): fault-injector.cpp fault-injector.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
+# Shared optimization flags (passed to BOTH compile and LTO link steps)
+# Swap -march=native for -march=x86-64-v3 if you copy the .so across different CPUs.
+OPT_FLAGS := -O3 -march=native -flto=auto -g
 
-# Build the intermediate object file.
-$(OBJDIR)period-log$(OBJ_SUFFIX): period-log.cpp period-log.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
+# Optional profiling build: `make PROFILE=1`
+ifeq ($(PROFILE),1)
+	OPT_FLAGS += -fno-omit-frame-pointer
+endif
 
-# Build the intermediate object file.
-$(OBJDIR)injector-configuration$(OBJ_SUFFIX): injector-configuration.cpp injector-configuration.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
+APPROXSS_CXXFLAGS := $(TOOL_CXXFLAGS) -Wpedantic $(OPT_FLAGS)
+APPROXSS_LDFLAGS  := $(TOOL_LDFLAGS_NOOPT) $(OPT_FLAGS)
 
-# Build the intermediate object file.
-$(OBJDIR)consumption-profile$(OBJ_SUFFIX): consumption-profile.cpp consumption-profile.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
+# Static pattern rule: overrides Pin's default .cpp rule only for approxss objects
+# and automatically tracks all direct + transitive .h dependencies.
+$(APPROXSS_OBJS): $(OBJDIR)%$(OBJ_SUFFIX): %.cpp
+	$(TOOL_CXX) $(APPROXSS_CXXFLAGS) -MMD -MP -MF $(@:$(OBJ_SUFFIX)=.d) $(COMP_OBJ)$@ $<
 
-# Build the intermediate object file.
-$(OBJDIR)configuration-input$(OBJ_SUFFIX): configuration-input.cpp configuration-input.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
+# Link the Pintool shared object (objects only — no .h files needed here).
+$(OBJDIR)approxss$(PINTOOL_SUFFIX): $(APPROXSS_OBJS)
+	$(TOOL_LINKER) $(APPROXSS_LDFLAGS) $(LINK_EXE)$@ $^ $(TOOL_LPATHS) $(TOOL_LIBS)
 
-# Build the intermediate object file. 
-$(OBJDIR)tracking-buffer$(OBJ_SUFFIX): tracking-buffer.cpp tracking-buffer.h range.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file. 
-$(OBJDIR)approximate-buffer$(OBJ_SUFFIX): approximate-buffer.cpp approximate-buffer.h tracking-buffer.h range.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file. 
-$(OBJDIR)precise-buffer$(OBJ_SUFFIX): precise-buffer.cpp precise-buffer.h tracking-buffer.h buffer-interface.h range.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file. 
-$(OBJDIR)approximate-buffer-map-record$(OBJ_SUFFIX): approximate-buffer-map-record.cpp approximate-buffer-map-record.h approximate-buffer.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file. 
-$(OBJDIR)approximate-buffer-array-record$(OBJ_SUFFIX): approximate-buffer-array-record.cpp approximate-buffer-array-record.h approximate-buffer.h compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file.
-$(OBJDIR)approxss$(OBJ_SUFFIX): approxss.cpp compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file.
-$(OBJDIR)layered-access$(OBJ_SUFFIX): layered-access.cpp compiling-options.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file.
-$(OBJDIR)target-instrumentation$(OBJ_SUFFIX): target-instrumentation.cpp compiling-options.h pintool-control.h access-handler.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file.
-$(OBJDIR)approx-globals$(OBJ_SUFFIX): approx-globals.cpp approx-globals.h compiling-options.h configuration-input.h approximate-buffer.h approximate-buffer-map-record.h approximate-buffer-array-record.h layered-access.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file.
-$(OBJDIR)thread-control$(OBJ_SUFFIX): thread-control.cpp thread-control.h approx-globals.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file.
-$(OBJDIR)pintool-control$(OBJ_SUFFIX): pintool-control.cpp pintool-control.h thread-control.h approx-globals.h target-instrumentation.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the intermediate object file.
-$(OBJDIR)access-handler$(OBJ_SUFFIX): access-handler.cpp access-handler.h pintool-control.h thread-control.h approx-globals.h target-instrumentation.h
-	$(TOOL_CXX) $(TOOL_CXXFLAGS) -Wpedantic -Ofast -flto=auto $(COMP_OBJ)$@ $<
-
-# Build the tool as a dll (shared object).
-$(OBJDIR)approxss$(PINTOOL_SUFFIX): $(OBJDIR)approxss$(OBJ_SUFFIX) range.h $(OBJDIR)injector-configuration$(OBJ_SUFFIX) injector-configuration.h $(OBJDIR)consumption-profile$(OBJ_SUFFIX) consumption-profile.h $(OBJDIR)fault-injector$(OBJ_SUFFIX) fault-injector.h $(OBJDIR)tracking-buffer$(OBJ_SUFFIX) tracking-buffer.h buffer-interface.h $(OBJDIR)approximate-buffer$(OBJ_SUFFIX) approximate-buffer.h $(OBJDIR)precise-buffer$(OBJ_SUFFIX) precise-buffer.h $(OBJDIR)approximate-buffer-map-record$(OBJ_SUFFIX) approximate-buffer-map-record.h $(OBJDIR)approximate-buffer-array-record$(OBJ_SUFFIX) approximate-buffer-array-record.h $(OBJDIR)configuration-input$(OBJ_SUFFIX) configuration-input.h $(OBJDIR)period-log$(OBJ_SUFFIX) period-log.h compiling-options.h $(OBJDIR)approx-globals$(OBJ_SUFFIX) approx-globals.h $(OBJDIR)thread-control$(OBJ_SUFFIX) thread-control.h $(OBJDIR)pintool-control$(OBJ_SUFFIX) pintool-control.h $(OBJDIR)access-handler$(OBJ_SUFFIX) access-handler.h $(OBJDIR)layered-access$(OBJ_SUFFIX) layered-access.h $(OBJDIR)target-instrumentation$(OBJ_SUFFIX) target-instrumentation.h
-	$(TOOL_LINKER) $(TOOL_LDFLAGS_NOOPT) -Wpedantic -Ofast -flto=auto $(LINK_EXE)$@ $(^:%.h=) $(TOOL_LPATHS) $(TOOL_LIBS)
-	
+# Load auto-generated header dependencies from previous builds.
+-include $(APPROXSS_DEPS)

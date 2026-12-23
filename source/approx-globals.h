@@ -23,8 +23,8 @@
     typedef ApproximateBufferMapRecord ChosenTermApproximateBuffer;
 #endif
 
-typedef std::tuple<const ADDRINT, const ADDRINT, int64_t, int64_t, size_t, bool> GeneralBufferRecord; //<Range, BufferId, ConfigurationId, dataSizeInBytes, isPrecise>
-typedef std::map<GeneralBufferRecord, const std::unique_ptr<BufferInterface>> GeneralBuffers; 
+//typedef std::tuple<const ADDRINT, const ADDRINT, int64_t, int64_t, size_t, bool> GeneralBufferRecord; //<Range, BufferId, ConfigurationId, dataSizeInBytes, isPrecise>
+//typedef std::map<GeneralBufferRecord, const std::unique_ptr<BufferInterface>> GeneralBuffers; 
 
 #if MULTIPLE_ACTIVE_BUFFERS
     

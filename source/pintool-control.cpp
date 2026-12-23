@@ -2,7 +2,7 @@
 #include <iostream>
 
 namespace PintoolControl {
-    GeneralBuffers g_generalBuffers;
+    GeneralBufferTable g_generalBuffers;
     ThreadControl g_mainThreadControl(-1);
 
     #if PIN_LOCKED 
@@ -197,352 +197,257 @@ namespace PintoolControl {
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
     }
 
-    #if VECTOR_LOOKUP
-        VOID add_approx(
-            IF_PIN_LOCKED_COMMA(const THREADID threadId)
-            const ADDRINT start_address,
-            const ADDRINT end_address,
-            const int64_t bufferId,
-            const int64_t configurationId,
-            const size_t dataSizeInBytes,
-            const bool isPrecise)
-        {
-            #if MULTIPLE_ACTIVE_BUFFERS
-                const EntryRange entryRange(start_address, end_address);
-            #endif
+    /* ===================================================================== */
+    /* add_approx / remove_approx                                            */
+    /* ===================================================================== */
 
-            ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
+    #if MULTIPLE_ACTIVE_BUFFERS
+        #if VECTOR_LOOKUP
+            struct ActiveInsertPos {};
 
-            IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
-
-            BufferInterface* approxBuffer = nullptr;
-
-            #if MULTIPLE_ACTIVE_BUFFERS
-                for (const ActiveBufferEntry& entry : mainThread.m_activeBuffers) {
-                    if (entry.range.Overlaps(entryRange)) {
-                        approxBuffer = entry.buffer;
-                        break;
-                    }
-                }
-                if (approxBuffer == nullptr)
-            #else
-                if (mainThread.m_activeBuffer == nullptr)
-            #endif
+            static inline BufferInterface* FindOverlappingActive(
+                const ThreadControl& tc,
+                const ADDRINT start,
+                const ADDRINT end,
+                ActiveInsertPos& /*hint*/)
             {
-                const GeneralBufferRecord generalBufferKey = std::make_tuple(start_address, end_address, bufferId, configurationId, dataSizeInBytes, isPrecise);
-                const GeneralBuffers::const_iterator lbGeneral = PintoolControl::g_generalBuffers.lower_bound(generalBufferKey);
-
-                if ((lbGeneral != PintoolControl::g_generalBuffers.cend()) &&
-                    !(PintoolControl::g_generalBuffers.key_comp()(generalBufferKey, lbGeneral->first)))
-                {
-                    approxBuffer = lbGeneral->second.get();
-                    approxBuffer->ReactivateBuffer(g_currentPeriod);
-                    #if MULTIPLE_ACTIVE_BUFFERS
-                        mainThread.m_activeBuffers.push_back({entryRange, approxBuffer});
-                    #else
-                        mainThread.m_activeBuffer = approxBuffer;
-                    #endif
-                } else {
-                    const InjectorConfigurationMap::const_iterator bcIt = g_injectorConfigurations.find(configurationId);
-
-                    if (bcIt == g_injectorConfigurations.cend()) {
-                        std::cerr << "ApproxSS Error: Configuration " << configurationId << " not found." << std::endl;
-                        PIN_ExitProcess(EXIT_FAILURE);
+                const EntryRange range(start, end);
+                for (const ActiveBufferEntry& entry : tc.m_activeBuffers) {
+                    if (entry.range.Overlaps(range)) {
+                        return entry.buffer;
                     }
-
-                    if (isPrecise) {
-                        approxBuffer = new PreciseBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
-                    } else {
-                        approxBuffer = new ChosenTermApproximateBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
-                    }
-
-                    #if MULTIPLE_ACTIVE_BUFFERS
-                        mainThread.m_activeBuffers.push_back({entryRange, approxBuffer});
-                    #else
-                        mainThread.m_activeBuffer = approxBuffer;
-                    #endif
-
-                    PintoolControl::g_generalBuffers.emplace_hint(
-                        lbGeneral, generalBufferKey, std::unique_ptr<BufferInterface>(approxBuffer));
                 }
+                return nullptr;
             }
-            #if !PIN_LOCKED
-                else {
-                    std::cout << "ApproxSS Warning: approximate buffer (id: " << bufferId << ") already active. Ignoring addition request." << std::endl;
-                }
-            #endif
 
-            #if PIN_LOCKED
-                {
-                    ThreadControl& localThread = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
-
-                    #if MULTIPLE_ACTIVE_BUFFERS
-                        bool alreadyActiveInThread = false;
-                        for (const ActiveBufferEntry& entry : localThread.m_activeBuffers) {
-                            if (entry.range.Overlaps(entryRange)) {
-                                alreadyActiveInThread = true;
-                                break;
-                            }
-                        }
-                        if (!alreadyActiveInThread) {
-                            approxBuffer->ReactivateBuffer(g_currentPeriod); // reactivates to signal that one more thread is using it
-                            localThread.m_activeBuffers.push_back({entryRange, approxBuffer});
-                        }
-                    #else
-                        if (localThread.m_activeBuffer == nullptr) {
-                            localThread.m_activeBuffer = mainThread.m_activeBuffer;
-                            localThread.m_activeBuffer->ReactivateBuffer(g_currentPeriod); // reactivates to signal that one more thread is using it
-                        }
-                    #endif
-                    else {
-                        std::cout << "ApproxSS Warning: approximate buffer (id: " << bufferId << ") already active in thread " << threadId << ". Ignoring addition request." << std::endl;
-                    }
-                }
-            #endif
-
-            PintoolControl::SyncBounds();
-
-            IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
-        }
-    #else
-        VOID add_approx(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT start_address, const ADDRINT end_address, const int64_t bufferId, const int64_t configurationId, const size_t dataSizeInBytes, const bool isPrecise) {
-            const HalfOpenRange range = HalfOpenRange(start_address, end_address);
-            
-            ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
-
-            IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
-
-            #if MULTIPLE_ACTIVE_BUFFERS
-                ActiveBuffers::const_iterator lbActiveMain = mainThread.m_activeBuffers.lower_bound(range);
-                if (!((lbActiveMain != mainThread.m_activeBuffers.cend()) && !(mainThread.m_activeBuffers.key_comp()(range, lbActiveMain->first)))) 
-            #else
-                if (mainThread.m_activeBuffer == nullptr)
-            #endif
+            static inline void InsertActive(
+                ThreadControl& tc,
+                const ADDRINT start,
+                const ADDRINT end,
+                BufferInterface* const buf,
+                const ActiveInsertPos& /*hint*/)
             {
-                const GeneralBufferRecord generalBufferKey = std::make_tuple(start_address, end_address, bufferId, configurationId, dataSizeInBytes, isPrecise);
-                const GeneralBuffers::const_iterator lbGeneral = PintoolControl::g_generalBuffers.lower_bound(generalBufferKey);
+                tc.m_activeBuffers.push_back({EntryRange(start, end), buf});
+            }
 
-                if ((lbGeneral != PintoolControl::g_generalBuffers.cend()) && !(PintoolControl::g_generalBuffers.key_comp()(generalBufferKey, lbGeneral->first))) {
-                    #if MULTIPLE_ACTIVE_BUFFERS
-                        BufferInterface* const approxBuffer = lbGeneral->second.get();
-                        approxBuffer->ReactivateBuffer(g_currentPeriod);
-                        lbActiveMain = mainThread.m_activeBuffers.insert(lbActiveMain, {range, approxBuffer});
-                    #else
-                        mainThread.m_activeBuffer = lbGeneral->second.get();
-                        mainThread.m_activeBuffer->ReactivateBuffer(g_currentPeriod);
-                    #endif
-                } else {
-                    const InjectorConfigurationMap::const_iterator bcIt = g_injectorConfigurations.find(configurationId);
-
-                    if (bcIt == g_injectorConfigurations.cend()) {
-                        std::cerr << "ApproxSS Error: Configuration " << configurationId << " not found." << std::endl;
-                        PIN_ExitProcess(EXIT_FAILURE);
-                    }
-
-                    BufferInterface* approxBuffer;
-
-                    if (isPrecise) {
-                        approxBuffer = new PreciseBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
-                    } else {
-                        approxBuffer = new ChosenTermApproximateBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
-                    }
-
-                    #if MULTIPLE_ACTIVE_BUFFERS
-                        lbActiveMain = mainThread.m_activeBuffers.insert(lbActiveMain, {range, approxBuffer});
-                    #else
-                        mainThread.m_activeBuffer = approxBuffer;
-                    #endif
-
-                    PintoolControl::g_generalBuffers.emplace_hint(lbGeneral, generalBufferKey, std::unique_ptr<BufferInterface>(approxBuffer));
-                }
-            } 
-            #if !PIN_LOCKED
-                else {
-                    std::cout << "ApproxSS Warning: approximate buffer (id: " << bufferId << ") already active. Ignoring addition request." << std::endl;
-                }
-            #endif
-
-            #if PIN_LOCKED 
-                {
-                    ThreadControl& localThread = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
-
-                    #if MULTIPLE_ACTIVE_BUFFERS
-                        const ActiveBuffers::const_iterator lbActiveLocal = localThread.m_activeBuffers.lower_bound(range);
-                        if (!((lbActiveLocal != localThread.m_activeBuffers.cend()) && !(localThread.m_activeBuffers.key_comp()(range, lbActiveLocal->first)))) { 
-                            BufferInterface* const approxBuffer = lbActiveMain->second;
-                            approxBuffer->ReactivateBuffer(g_currentPeriod); //reactivates it signal that one more thread is using it
-                            localThread.m_activeBuffers.insert(lbActiveLocal, {range, approxBuffer});
+            static inline bool RetireAndEraseActive(
+                ThreadControl& tc,
+                const ADDRINT start,
+                const ADDRINT end,
+                const bool giveAwayRecords,
+                const bool conditionalErase,
+                bool& wasRemoved)
+            {
+                const EntryRange range(start, end);
+                for (auto it = tc.m_activeBuffers.begin(); it != tc.m_activeBuffers.end(); ++it) {
+                    if (it->range.IsEqual(range)) {
+                        const bool retired = it->buffer->RetireBuffer(giveAwayRecords);
+                        if (!conditionalErase || retired) {
+                            *it = tc.m_activeBuffers.back();
+                            tc.m_activeBuffers.pop_back();
+                            wasRemoved = true;
                         }
-                    #else
-                        if (localThread.m_activeBuffer == nullptr) {
-                            localThread.m_activeBuffer = mainThread.m_activeBuffer;
-                            localThread.m_activeBuffer->ReactivateBuffer(g_currentPeriod); //reactivates it signal that one more thread is using it
-                        }
-                    #endif
-                    else {
-                        std::cout << "ApproxSS Warning: approximate buffer (id: " << bufferId << ") already active in thread " << threadId << ". Ignoring addition request." << std::endl;
+                        return true;
                     }
-                } 
-            #endif
+                }
+                return false;
+            }
+        #else
+            using ActiveInsertPos = ActiveBuffers::const_iterator;
 
-            PintoolControl::SyncBounds();
+            static inline BufferInterface* FindOverlappingActive(
+                const ThreadControl& tc,
+                const ADDRINT start,
+                const ADDRINT end,
+                ActiveInsertPos& hint)
+            {
+                const HalfOpenRange range(start, end);
+                hint = tc.m_activeBuffers.lower_bound(range);
+                if (hint != tc.m_activeBuffers.cend() && !tc.m_activeBuffers.key_comp()(range, hint->first)) {
+                    return hint->second;
+                }
+                return nullptr;
+            }
 
-            IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
+            static inline void InsertActive(
+                ThreadControl& tc,
+                const ADDRINT start,
+                const ADDRINT end,
+                BufferInterface* const buf,
+                const ActiveInsertPos& hint)
+            {
+                tc.m_activeBuffers.insert(hint, {HalfOpenRange(start, end), buf});
+            }
+
+            static inline bool RetireAndEraseActive(
+                ThreadControl& tc,
+                const ADDRINT start,
+                const ADDRINT end,
+                const bool giveAwayRecords,
+                const bool conditionalErase,
+                bool& wasRemoved)
+            {
+                const HalfOpenRange range(start, end);
+                const ActiveBuffers::const_iterator it = tc.m_activeBuffers.find(range);
+                if (it != tc.m_activeBuffers.cend() && it->first.IsEqual(range)) {
+                    const bool retired = it->second->RetireBuffer(giveAwayRecords);
+                    if (!conditionalErase || retired) {
+                        tc.m_activeBuffers.erase(it);
+                        wasRemoved = true;
+                    }
+                    return true;
+                }
+                return false;
+            }
+        #endif
+    #else
+        struct ActiveInsertPos {};
+
+        static inline BufferInterface* FindOverlappingActive(
+            const ThreadControl& tc,
+            const ADDRINT /*start*/,
+            const ADDRINT /*end*/,
+            ActiveInsertPos& /*hint*/)
+        {
+            return tc.m_activeBuffer;
+        }
+
+        static inline void InsertActive(
+            ThreadControl& tc,
+            const ADDRINT /*start*/,
+            const ADDRINT /*end*/,
+            BufferInterface* const buf,
+            const ActiveInsertPos& /*hint*/)
+        {
+            tc.m_activeBuffer = buf;
+        }
+
+        static inline bool RetireAndEraseActive(
+            ThreadControl& tc,
+            const ADDRINT start,
+            const ADDRINT end,
+            const bool giveAwayRecords,
+            const bool conditionalErase,
+            bool& wasRemoved)
+        {
+            const HalfOpenRange range(start, end);
+            if (tc.m_activeBuffer != nullptr && tc.m_activeBuffer->IsEqual(range)) {
+                const bool retired = tc.m_activeBuffer->RetireBuffer(giveAwayRecords);
+                if (!conditionalErase || retired) {
+                    tc.m_activeBuffer = nullptr;
+                    wasRemoved = true;
+                }
+                return true;
+            }
+            return false;
         }
     #endif
 
-    #if VECTOR_LOOKUP
-        VOID remove_approx(
-            IF_PIN_LOCKED_COMMA(const THREADID threadId)
-            const ADDRINT start_address,
-            const ADDRINT end_address,
-            const bool giveAwayRecords)
-        {
-            #if MULTIPLE_ACTIVE_BUFFERS
-                const EntryRange entryRange(start_address, end_address);
-            #else
-                const HalfOpenRange range = HalfOpenRange(start_address, end_address); //TODO: FIX?
-            #endif
+    VOID add_approx(
+        IF_PIN_LOCKED_COMMA(const THREADID threadId)
+        const ADDRINT start_address,
+        const ADDRINT end_address,
+        const int64_t bufferId,
+        const int64_t configurationId,
+        const size_t dataSizeInBytes,
+        const bool isPrecise)
+    {
+        ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
+        bool boundsChanged = false;
 
-            ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
+        IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
 
-            IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
+        ActiveInsertPos mainHint;
+        BufferInterface* approxBuffer = FindOverlappingActive(mainThread, start_address, end_address, mainHint);
 
-            #if PIN_LOCKED
+        if (approxBuffer == nullptr) {
+            const GeneralBufferKey generalBufferKey{start_address, end_address, bufferId, configurationId, dataSizeInBytes, isPrecise};
+            approxBuffer = PintoolControl::g_generalBuffers.Find(generalBufferKey);
+
+            if (approxBuffer != nullptr) {
+                approxBuffer->ReactivateBuffer(g_currentPeriod);
+            } else {
+                const InjectorConfigurationMap::const_iterator bcIt = g_injectorConfigurations.find(configurationId);
+
+                if (bcIt == g_injectorConfigurations.cend()) {
+                    std::cerr << "ApproxSS Error: Configuration " << configurationId << " not found." << std::endl;
+                    PIN_ExitProcess(EXIT_FAILURE);
+                }
+
+                if (isPrecise) {
+                    approxBuffer = new PreciseBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                } else {
+                    approxBuffer = new ChosenTermApproximateBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                }
+
+                PintoolControl::g_generalBuffers.Insert(generalBufferKey, std::unique_ptr<BufferInterface>(approxBuffer));
+            }
+
+            InsertActive(mainThread, start_address, end_address, approxBuffer, mainHint);
+            boundsChanged = true;
+        }
+        #if !PIN_LOCKED
+            else {
+                std::cout << "ApproxSS Warning: approximate buffer (id: " << bufferId << ") already active. Ignoring addition request." << std::endl;
+            }
+        #endif
+
+        #if PIN_LOCKED
             {
                 ThreadControl& localThread = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
+                ActiveInsertPos localHint;
 
-                #if MULTIPLE_ACTIVE_BUFFERS
-                    ActiveBuffers::iterator it = localThread.m_activeBuffers.begin();
-                    for (; it != localThread.m_activeBuffers.end(); ++it) {
-                        if (it->range.IsEqual(entryRange)) {
-                            break;
-                        }
-                    }
-                    if (it != localThread.m_activeBuffers.end()) {
-                        it->buffer->RetireBuffer(giveAwayRecords);
-                        *it = localThread.m_activeBuffers.back();
-                        localThread.m_activeBuffers.pop_back();
-                    }
-                #else
-                    if (localThread.m_activeBuffer != nullptr && localThread.m_activeBuffer->IsEqual(range)) {
-                        localThread.m_activeBuffer->RetireBuffer(giveAwayRecords);
-                        localThread.m_activeBuffer = nullptr;
-                    }
-                #endif
-                else {
-                    std::cout << "ApproxSS Warning: approximate buffer not found for removal in thread " << threadId << ". Ignorning request." << std::endl;
+                if (FindOverlappingActive(localThread, start_address, end_address, localHint) == nullptr) {
+                    approxBuffer->ReactivateBuffer(g_currentPeriod); // reactivates to signal that one more thread is using it
+                    InsertActive(localThread, start_address, end_address, approxBuffer, localHint);
+                    boundsChanged = true;
+                } else {
+                    std::cout << "ApproxSS Warning: approximate buffer (id: " << bufferId << ") already active in thread " << threadId << ". Ignoring addition request." << std::endl;
                 }
             }
-            #endif
+        #endif
 
-            #if MULTIPLE_ACTIVE_BUFFERS
-                ActiveBuffers::iterator it = mainThread.m_activeBuffers.begin();
-                for (; it != mainThread.m_activeBuffers.end(); ++it) {
-                    if (it->range.IsEqual(entryRange)) {
-                        break;
-                    }
-                }
-                if (it != mainThread.m_activeBuffers.end()) {
-                    if (it->buffer->RetireBuffer(giveAwayRecords)) { // retires to signal that one less thread is using it
-                        *it = mainThread.m_activeBuffers.back();
-                        mainThread.m_activeBuffers.pop_back();
-                    }
-                }
-            #else
-                if (mainThread.m_activeBuffer != nullptr && mainThread.m_activeBuffer->IsEqual(range)) {
-                    if (mainThread.m_activeBuffer->RetireBuffer(giveAwayRecords)) { // retires to signal that one less thread is using it
-                        mainThread.m_activeBuffer = nullptr;
-                    }
-                }
-            #endif
-            #if !PIN_LOCKED
-                else {
-                    std::cout << "ApproxSS Warning: approximate buffer [" << (size_t) start_address << "; " << (size_t) end_address << "] not found for removal. Ignorning request." << std::endl;
-                }
-            #endif
-
+        if (boundsChanged) {
             PintoolControl::SyncBounds();
-
-            IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
         }
-    #else
-        VOID remove_approx(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT start_address, const ADDRINT end_address, const bool giveAwayRecords) {
-            const HalfOpenRange range = HalfOpenRange(start_address, end_address);
-            ThreadControl& mainThread = PintoolControl::g_mainThreadControl;    
 
-            IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
+        IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
+    }
 
+    VOID remove_approx(
+        IF_PIN_LOCKED_COMMA(const THREADID threadId)
+        const ADDRINT start_address,
+        const ADDRINT end_address,
+        const bool giveAwayRecords)
+    {
+        ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
+        bool boundsChanged = false;
+
+        IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
+
+        #if PIN_LOCKED
             {
-            #if PIN_LOCKED
-                ThreadControl& localThread = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId))); 
-
-                #if MULTIPLE_ACTIVE_BUFFERS
-                    const ActiveBuffers::const_iterator lbActive = localThread.m_activeBuffers.find(range); 
-                    if (lbActive != localThread.m_activeBuffers.cend() && lbActive->first.IsEqual(range)){
-                        lbActive->second->RetireBuffer(giveAwayRecords);
-                        localThread.m_activeBuffers.erase(lbActive);
-                    }
-                #else
-                    if (localThread.m_activeBuffer != nullptr && localThread.m_activeBuffer->IsEqual(range)) {
-                        localThread.m_activeBuffer->RetireBuffer(giveAwayRecords);
-                        localThread.m_activeBuffer = nullptr;
-                    }
-                #endif
-                else {
-                    std::cout << "ApproxSS Warning: approximate buffer not found for removal in thread " << threadId << ". Ignorning request." << std::endl;
+                ThreadControl& localThread = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
+                if (!RetireAndEraseActive(localThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/false, boundsChanged)) {
+                    std::cout << "ApproxSS Warning: approximate buffer not found for removal in thread " << threadId << ". Ignoring request." << std::endl;
                 }
-            #endif
             }
-        
-            #if MULTIPLE_ACTIVE_BUFFERS
-                const ActiveBuffers::const_iterator lbActive = mainThread.m_activeBuffers.find(range); 
-                if (lbActive != mainThread.m_activeBuffers.cend() && lbActive->first.IsEqual(range)){
-                    if (lbActive->second->RetireBuffer(giveAwayRecords)) { //retires it signal that one less thread is using it
-                        mainThread.m_activeBuffers.erase(lbActive); 
-                    }
-                }
-            #else
-                if (mainThread.m_activeBuffer != nullptr && mainThread.m_activeBuffer->IsEqual(range)) {
-                    if (mainThread.m_activeBuffer->RetireBuffer(giveAwayRecords)) { //retires it signal that one less thread is using it
-                        mainThread.m_activeBuffer = nullptr;
-                    }
-                }
-            #endif
-            #if !PIN_LOCKED
-                else {
-                    std::cout << "ApproxSS Warning: approximate buffer [" << (size_t) start_address << "; " << (size_t) end_address << "] not found for removal. Ignorning request." << std::endl;
-                }
-            #endif
+        #endif
 
+        const bool foundMain = RetireAndEraseActive(mainThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/true, boundsChanged);
+        #if !PIN_LOCKED
+            if (!foundMain) {
+                std::cout << "ApproxSS Warning: approximate buffer [" << (size_t)start_address << "; " << (size_t)end_address << "] not found for removal. Ignoring request." << std::endl;
+            }
+        #else
+            (void)foundMain;
+        #endif
+
+        if (boundsChanged) {
             PintoolControl::SyncBounds();
-
-            IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
         }
-    #endif
 
-    #if PIN_LOCKED
-        VOID ThreadStart(const THREADID threadId, CONTEXT * ctxt, const INT32 flags, VOID * v) {
-            std::cout << std::endl << "Target application thread STARTED. Id: " << threadId  << std::endl;
-
-            PIN_GetLock(&tcMap_lock, threadId); 
-            const std::pair<const ThreadControlMap::const_iterator, const bool> it = PintoolControl::threadControlMap.insert({threadId, std::make_unique<ThreadControl>(threadId)});
-            PIN_ReleaseLock(&tcMap_lock);
-
-            if (PIN_SetThreadData(g_tlsKey, it.first->second.get(), threadId) == FALSE) {
-                std::cerr << "Pin Error: PIN_SetThreadData failed" << std::endl;
-                PIN_ExitProcess(EXIT_FAILURE);
-            }
-        }
+        IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
+    }
         
-        VOID ThreadFini(const THREADID threadId, CONTEXT const * const ctxt, const INT32 code, VOID * v) {
-            ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
-
-            std::cout << std::endl << "Target application thread ENDED: " << threadId << ". Final level: " << tdata.m_level << std::endl;
-
-            PIN_GetLock(&tcMap_lock, threadId); 
-            PintoolControl::threadControlMap.erase(threadId);
-            PIN_ReleaseLock(&tcMap_lock);
-        }
-    #endif
 }
