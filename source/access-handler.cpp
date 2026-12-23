@@ -1,6 +1,10 @@
 #include "access-handler.h"
 #include "pintool-control.h"
 
+namespace TargetInstrumentation {
+    extern bool g_disableOverallMemCount;
+}
+
 namespace AccessHandler {
 
     static const ThreadControl& GetInterestThreadControl(IF_PIN_LOCKED(const THREADID threadId)) {
@@ -120,12 +124,16 @@ VOID CheckAndForward(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT 
     }
 
     VOID HandleMemoryReadScattered(IF_PIN_LOCKED_COMMA(const THREADID threadId) IMULTI_ELEMENT_OPERAND const * const memOpInfo) {
-        g_accessCounter[AccessTypes::Read] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
-        CheckAndForwardScattered<&BufferInterface::HandleMemoryReadScattered>(IF_PIN_LOCKED_COMMA(threadId) memOpInfo IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
+        if (!TargetInstrumentation::g_disableOverallMemCount) {
+            g_accessCounter[AccessTypes::Read] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
+        }
+    CheckAndForwardScattered<&BufferInterface::HandleMemoryReadScattered>(IF_PIN_LOCKED_COMMA(threadId) memOpInfo IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
     }
 
     VOID HandleMemoryWriteScattered(IF_PIN_LOCKED_COMMA(const THREADID threadId) IMULTI_ELEMENT_OPERAND const * const memOpInfo) {
-        g_accessCounter[AccessTypes::Write] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
+        if (!TargetInstrumentation::g_disableOverallMemCount) {
+            g_accessCounter[AccessTypes::Write] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
+        }
         CheckAndForwardScattered<&BufferInterface::HandleMemoryWriteScattered>(IF_PIN_LOCKED_COMMA(threadId) memOpInfo IF_COMMA_BUFFER_LAYERED(AccessTypes::Write));
     }
 }
