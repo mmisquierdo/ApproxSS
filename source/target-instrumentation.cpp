@@ -251,7 +251,7 @@ namespace TargetInstrumentation {
 		#endif
 	}
 
-	VOID Trace(TRACE trace, VOID* v) {
+VOID Trace(TRACE trace, VOID* v) {
 		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
 
 		const bool skipNonHeap     = g_skipNonHeapChecks;
@@ -309,6 +309,8 @@ namespace TargetInstrumentation {
 
 				const BOOL isPredicated = INS_IsPredicated(ins);
 				const BOOL isScattered  = INS_HasScatteredMemoryAccess(ins);
+				const REG  segReg       = skipNonHeap ? INS_SegmentRegPrefix(ins) : REG_INVALID();
+				const bool isTlsSeg     = (segReg == REG_SEG_FS || segReg == REG_SEG_GS);
 
 				// Iterate over each memory operand of the instruction.
 				// Note: a single memory operand can be both read and written (e.g., incl (%eax)),
@@ -359,13 +361,15 @@ namespace TargetInstrumentation {
 							// instrumented while skipping only the return-address push to (%rsp).
 							const bool isCallStackWrite = isWrite && !isRead && INS_IsCall(ins);
 							const bool isRetStackRead   = isRead && !isWrite && INS_IsRet(ins);
-							if (isCallStackWrite || isRetStackRead) {
+							if (isCallStackWrite || isRetStackRead || isTlsSeg) {
 								continue;
 							}
 
-							const UINT32 opIdx = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
-							const REG baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
-							if (baseReg == REG_STACK_PTR || baseReg == REG_INST_PTR) {
+							const UINT32 opIdx    = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
+							const REG    baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
+							const REG    indexReg = INS_OperandMemoryIndexReg(ins, opIdx);
+							if (baseReg == REG_STACK_PTR || baseReg == REG_INST_PTR ||
+							    (baseReg == REG_INVALID() && indexReg == REG_INVALID())) {
 								continue;
 							}
 						}
@@ -446,9 +450,15 @@ namespace TargetInstrumentation {
 					#endif
 
 						if (!countOverallMem && skipNonHeap) {
-							const UINT32 opIdx = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
-							const REG baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
-							if (baseReg == REG_STACK_PTR || baseReg == REG_INST_PTR) {
+							if (isTlsSeg) {
+								continue;
+							}
+
+							const UINT32 opIdx    = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
+							const REG    baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
+							const REG    indexReg = INS_OperandMemoryIndexReg(ins, opIdx);
+							if (baseReg == REG_STACK_PTR || baseReg == REG_INST_PTR ||
+							    (baseReg == REG_INVALID() && indexReg == REG_INVALID())) {
 								continue;
 							}
 						}
