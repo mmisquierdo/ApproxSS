@@ -355,6 +355,14 @@ int main(const int argc, char* argv[]) {
 		PIN_AddThreadFiniFunction(PintoolControl::ThreadFini, nullptr);
 	#endif
 
+	#if !PIN_LOCKED
+		TargetInstrumentation::g_versionReg = PIN_ClaimToolRegister();
+		if (!REG_valid(TargetInstrumentation::g_versionReg)) {
+			std::cerr << "ApproxSS: failed to claim Pin tool register for trace versioning.\n";
+			return 1;
+		}
+	#endif
+
 	//INS_AddInstrumentFunction(TargetInstrumentation::Instruction, nullptr);
 	TRACE_AddInstrumentFunction(TargetInstrumentation::Trace, nullptr);
 

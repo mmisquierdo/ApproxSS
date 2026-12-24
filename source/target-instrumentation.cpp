@@ -13,10 +13,34 @@ namespace TargetInstrumentation {
 	/* Register functions to track                                           */
 	/* ===================================================================== */
 
-	struct MarkerRange {
-		ADDRINT start;
-		ADDRINT end;
-	};
+    #if !PIN_LOCKED
+        static constexpr ADDRINT VERSION_ACTIVE     = 0; // Safe default (syscalls/exceptions reset here)
+        static constexpr ADDRINT VERSION_INACTIVE   = 1; // Fast path: zero active buffers
+        REG g_versionReg                            = REG_INVALID();
+
+        enum class MarkerVersionEffect : uint8_t {
+            None          = 0,
+            ForceActive   = 1, // add_approx: unconditionally exit into VERSION_ACTIVE
+            CheckInactive = 2  // remove_approx / end_level / start_level / next_period: switch to 1 if empty
+        };
+
+        static ADDRINT PIN_FAST_ANALYSIS_CALL GetTargetVersion() {
+        #if !CAUTIOUS_RANGE_CHECK
+            return (PintoolControl::g_targetBounds.span == 0) ? VERSION_INACTIVE : VERSION_ACTIVE;
+        #else
+            return (PintoolControl::g_targetBounds.minimum_address >= PintoolControl::g_targetBounds.maximum_address)
+                ? VERSION_INACTIVE : VERSION_ACTIVE;
+        #endif
+        }
+    #endif
+
+    struct MarkerRange {
+        ADDRINT start;
+        ADDRINT end;
+    #if !PIN_LOCKED
+        MarkerVersionEffect versionEffect;
+    #endif
+    };
 
 	struct MarkerHook {
 		const char* name;
@@ -46,22 +70,40 @@ namespace TargetInstrumentation {
 	#endif
 	};
 
-	static VOID RecordMarkerRange(const RTN rtn) {
+    static VOID RecordMarkerRange(const RTN rtn
+	#if !PIN_LOCKED
+		, const MarkerVersionEffect versionEffect = MarkerVersionEffect::None
+	#endif
+	) {
 		const ADDRINT start = RTN_Address(rtn);
 		const USIZE   size  = RTN_Size(rtn);
 		if (size > 0) {
-			g_markerRanges.push_back({start, start + size});
+			g_markerRanges.push_back({
+				start, start + size
+			#if !PIN_LOCKED
+				, versionEffect
+			#endif
+			});
 		}
 	}
 
-	static BOOL IsInMarkerRoutine(const ADDRINT addr) {
+    static const MarkerRange* FindMarkerRange(const ADDRINT addr) {
+		for (const MarkerRange& r : g_markerRanges) {
+			if (addr >= r.start && addr < r.end) {
+				return &r;
+			}
+		}
+		return nullptr;
+	}
+
+	/*static BOOL IsInMarkerRoutine(const ADDRINT addr) {
 		for (const MarkerRange& r : g_markerRanges) {
 			if (addr >= r.start && addr < r.end) {
 				return TRUE;
 			}
 		}
 		return FALSE;
-	}
+	}*/
 
 	// Optional: use in Trace to skip the caller's 8-byte `call` stack push
 	static BOOL IsMarkerEntry(const ADDRINT addr) {
@@ -105,8 +147,23 @@ namespace TargetInstrumentation {
 			return;
 		}
 
-		// Record both real markers and PLT stubs so Trace skips their BBLs/calls
-		RecordMarkerRange(rtn);
+		#if !PIN_LOCKED
+            MarkerVersionEffect versionEffect = MarkerVersionEffect::None;
+            if (!isPlt) {
+                const std::string funcNameTmp = undecorated.substr(kMarkerNamespaceLen);
+                if (funcNameTmp == "add_approx") {
+                    versionEffect = MarkerVersionEffect::ForceActive;
+                } else if (funcNameTmp == "remove_approx" ||
+                        funcNameTmp == "end_level"     ||
+                        funcNameTmp == "start_level"   ||
+                        funcNameTmp == "next_period") {
+                    versionEffect = MarkerVersionEffect::CheckInactive;
+                }
+            }
+            RecordMarkerRange(rtn, versionEffect);
+        #else
+            RecordMarkerRange(rtn);
+        #endif
 
 		if (isPlt) {
 			return;
@@ -199,11 +256,44 @@ namespace TargetInstrumentation {
 
 		const bool skipNonHeap     = g_skipNonHeapChecks;
 		const bool countOverallMem = !g_disableOverallMemCount;
+	#if !PIN_LOCKED
+		const ADDRINT traceVersion = TRACE_Version(trace);
+		const bool    isInactive   = (traceVersion == VERSION_INACTIVE);
+	#endif
 
 		for (BBL bbl = TRACE_BblHead(trace); BBL_Valid(bbl); bbl = BBL_Next(bbl)) {
-			if (IsInMarkerRoutine(BBL_Address(bbl))) {
+			if (const MarkerRange* marker = FindMarkerRange(BBL_Address(bbl))) {
+			#if !PIN_LOCKED
+				if (marker->versionEffect == MarkerVersionEffect::ForceActive) {
+					if (traceVersion != VERSION_ACTIVE) {
+						BBL_SetTargetVersion(bbl, VERSION_ACTIVE);
+					}
+				} else if (marker->versionEffect == MarkerVersionEffect::CheckInactive &&
+				           traceVersion == VERSION_ACTIVE) {
+					for (INS ins = BBL_InsHead(bbl); INS_Valid(ins); ins = INS_Next(ins)) {
+						if (INS_IsRet(ins) && INS_Address(ins) != marker->start) {
+							INS_InsertCall(
+								ins, IPOINT_BEFORE, (AFUNPTR)GetTargetVersion,
+								IARG_FAST_ANALYSIS_CALL,
+								IARG_CALL_ORDER, CALL_ORDER_FIRST,
+								IARG_RETURN_REGS, g_versionReg,
+								IARG_END);
+							INS_InsertVersionCase(
+								ins, g_versionReg, VERSION_INACTIVE, VERSION_INACTIVE,
+								IARG_CALL_ORDER, CALL_ORDER_LAST,
+								IARG_END);
+						}
+					}
+				}
+			#endif
 				continue;
 			}
+
+		#if !PIN_LOCKED
+			if (isInactive && !countOverallMem) {
+				continue; // Pure uninstrumented Pin JIT execution
+			}
+		#endif
 
 			UINT32 bblReadBytes  = 0;
 			UINT32 bblWriteBytes = 0;
@@ -255,6 +345,12 @@ namespace TargetInstrumentation {
 							if (isRead)  bblReadBytes  += staticSize;
 							if (isWrite) bblWriteBytes += staticSize;
 						}
+
+					#if !PIN_LOCKED
+						if (isInactive) {
+							continue; // No active approximate buffers: skip target range checks
+						}
+					#endif
 
 						if (skipNonHeap) {
 							// Per-operand filter: e.g., indirect `call *(%rax)` keeps the (%rax) read
@@ -318,6 +414,33 @@ namespace TargetInstrumentation {
 								IARG_END);
 						}
 					} else {
+					#if !PIN_LOCKED
+						if (isInactive) {
+							// countOverallMem is guaranteed true here: count executed bytes only
+							if (isRead && isWrite) {
+								INS_InsertPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)AddBblBoth,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_MEMORYOP_SIZE, memOp,
+									IARG_MEMORYOP_SIZE, memOp,
+									IARG_END);
+							} else if (isRead) {
+								INS_InsertPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)AddBblRead,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_MEMORYOP_SIZE, memOp,
+									IARG_END);
+							} else if (isWrite) {
+								INS_InsertPredicatedCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)AddBblWrite,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_MEMORYOP_SIZE, memOp,
+									IARG_END);
+							}
+							continue;
+						}
+					#endif
+
 						if (!countOverallMem && skipNonHeap) {
 							const UINT32 opIdx = INS_MemoryOperandIndexToOperandIndex(ins, memOp);
 							const REG baseReg  = INS_OperandMemoryBaseReg(ins, opIdx);
