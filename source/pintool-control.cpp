@@ -93,6 +93,30 @@ namespace PintoolControl {
         #endif
     #endif
 
+    #if ENABLE_FAST_READ_SKIP
+        inline void ReArmActiveBuffers(const ThreadControl& mainThread) {
+            const bool injEnabled = mainThread.isThreadInjectionEnabled();
+            #if MULTIPLE_ACTIVE_BUFFERS
+                size_t armed = 0;
+                #if VECTOR_LOOKUP
+                    for (const ActiveBufferEntry& entry : mainThread.m_activeBuffers) {
+                        entry.buffer->TryArmFastReadSkip(injEnabled);
+                        if (++armed >= FastReadSkip::kFastReadSlots) break;
+                    }
+                #else
+                    for (const auto& [addr, buf] : mainThread.m_activeBuffers) {
+                        buf->TryArmFastReadSkip(injEnabled);
+                        if (++armed >= FastReadSkip::kFastReadSlots) break;
+                    }
+                #endif
+            #else
+                if (mainThread.m_activeBuffer != nullptr) {
+                    mainThread.m_activeBuffer->TryArmFastReadSkip(injEnabled);
+                }
+            #endif
+        }
+    #endif
+
 
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId)) {
         #if ENABLE_FAST_READ_SKIP
@@ -431,6 +455,10 @@ namespace PintoolControl {
         }
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
+
+        #if ENABLE_FAST_READ_SKIP
+            ReArmActiveBuffers(g_mainThreadControl);
+        #endif
     }
 
     VOID remove_approx(
@@ -471,6 +499,10 @@ namespace PintoolControl {
         }
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
+
+        #if ENABLE_FAST_READ_SKIP
+            ReArmActiveBuffers(g_mainThreadControl);
+        #endif
     }
 
 }

@@ -374,14 +374,21 @@ namespace TargetInstrumentation {
 								: (AFUNPTR)AccessHandler::HandleMemoryRead;
 
 						#if ENABLE_FAST_READ_SKIP
-							const bool useFastReadSkip =
-								isSimd && (staticSize >= 8) && ((staticSize & (staticSize - 1)) == 0);
-							if (useFastReadSkip) {
+							AFUNPTR fastIfFn = nullptr;
+							if (isSimd) {
+								switch (staticSize) {
+									case 8:  fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<8>;  break;
+									case 16: fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<16>; break;
+									case 32: fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<32>; break;
+									case 64: fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<64>; break;
+									default: break;
+								}
+							}
+							if (fastIfFn != nullptr) {
 								INS_InsertIfCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD,
+									ins, IPOINT_BEFORE, fastIfFn,
 									IARG_FAST_ANALYSIS_CALL,
 									IARG_MEMORYOP_EA, memOp,
-									IARG_UINT32, staticSize,
 									IARG_END);
 							} else
 						#endif

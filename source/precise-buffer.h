@@ -6,7 +6,7 @@
 #include "injector-configuration.h"
 #include "tracking-buffer.h"
 
-class PreciseBuffer : virtual public TrackingBuffer<true> {
+class PreciseBuffer final : virtual public TrackingBuffer<true> {
 	protected:
 		const int64_t m_configurationId;
 		const size_t m_bitDepth;

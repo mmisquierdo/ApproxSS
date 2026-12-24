@@ -206,6 +206,35 @@ void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
 	this->m_isActive++;	
 }
 
+#if ENABLE_FAST_READ_SKIP
+	void ApproximateBufferArrayRecord::TryArmFastReadSkip(const bool isThreadInjectionEnabled) {
+		if (this->m_lowestInjectedElement < this->m_highestInjectedElement) {
+			return; // Dirty buffer: let Then handle resolveDirtyRange
+		}
+		if (!this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled)) {
+			return;
+		}
+		#if LSB_DROPPING
+			if (this->m_faultInjector.HasLSBDropping()) {
+				return;
+			}
+		#endif
+
+		const auto indexer = this->GetIndexingParams();
+		if (!indexer.isPowerOfTwoSize || indexer.dataSizeInBytes > 8) {
+			return;
+		}
+
+		const auto readBer = this->m_faultInjector.GetBer(ErrorCategory::Read);
+		const uint64_t elemsAvailable = this->m_faultInjector.GetFastReadSkipElements(readBer);
+		if (elemsAvailable > 0) {
+			const ADDRINT bufBase = this->initial(); 
+			const ADDRINT bufSpan = this->final() - bufBase;
+			FastReadSkip::ArmSlot(this, bufBase, bufSpan, elemsAvailable, indexer.dataSizeShift);
+		}
+	}
+#endif
+
 //MUST LOCK
 void ApproximateBufferArrayRecord::RecordFaultyWriteSupport(const size_t elementIndex) {
 	#if MULTIPLE_BER_CONFIGURATION
@@ -744,22 +773,7 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 						IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
 
 					#if ENABLE_FAST_READ_SKIP
-						if (indexer.isPowerOfTwoSize && dataSize <= 8) {
-							const uint64_t elemsAvailable = this->m_faultInjector.GetFastReadSkipElements(readBer);
-							if (elemsAvailable > 0) {
-								const ADDRINT bufBase = this->initial();
-								const ADDRINT bufSpan = this->final() - bufBase;
-								ADDRINT dirtyLow  = 0;
-								ADDRINT dirtySpan = 0;
-								if (this->m_lowestInjectedElement < this->m_highestInjectedElement) {
-									dirtyLow  = bufBase + (this->m_lowestInjectedElement << indexer.dataSizeShift);
-									dirtySpan = (this->m_highestInjectedElement - this->m_lowestInjectedElement) << indexer.dataSizeShift;
-								}
-								FastReadSkip::ArmSlot(
-									this, bufBase, bufSpan, dirtyLow, dirtySpan,
-									elemsAvailable, indexer.dataSizeShift);
-							}
-						}
+						this->TryArmFastReadSkip(isThreadInjectionEnabled);
 					#endif
 				} else {
 					const ADDRINT finalAddress = initialAddress + accessSize;

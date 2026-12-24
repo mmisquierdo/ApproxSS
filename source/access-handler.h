@@ -28,13 +28,11 @@ namespace AccessHandler {
 
     #if ENABLE_FAST_READ_SKIP
         inline void CommitFastReadSkip(ApproximateBufferArrayRecord* const approxBuffer, const uint64_t consumedBytes, const uint64_t consumedElems) {
-            const ThreadControl& mainThread = PintoolControl::g_mainThreadControl; //cant be used with PIN_LOCKED either way
-
             #if BUFFERS_LAYERED_COUNTER
                 g_buffersAccessCounter[AccessTypes::Read] += consumedBytes;
             #endif
 
-            approxBuffer->CommitFastReadSkip(consumedBytes, consumedElems, mainThread.isThreadInjectionEnabled());
+            approxBuffer->CommitFastReadSkip(consumedBytes, consumedElems);
         }
     #endif
 }

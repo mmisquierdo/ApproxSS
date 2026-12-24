@@ -27,14 +27,12 @@ namespace TargetInstrumentation {
 #if ENABLE_FAST_READ_SKIP
     namespace FastReadSkip {
 
-        static constexpr size_t kFastReadSlots = 2;
+        static constexpr size_t kFastReadSlots = 2; // Try 2 first; drop to 1 if Pin still won't inline
 
         struct HotSlot {
-            ADDRINT  base      = 0;
-            ADDRINT  span      = 0; // 0 when disarmed
-            ADDRINT  dirtyLow  = 0;
-            ADDRINT  dirtySpan = 0; // 0 when clean
-            uint64_t budget    = 0; // remaining skip budget in bytes
+            ADDRINT  base   = 0;
+            ADDRINT  span   = 0; // 0 when disarmed
+            uint64_t budget = 0; // remaining skip budget in bytes
         };
 
         struct SlotMeta {
@@ -43,40 +41,32 @@ namespace TargetInstrumentation {
             uint32_t dataSizeShift = 0;
         };
 
-        alignas(64) inline HotSlot  g_hot[kFastReadSlots];
-        inline SlotMeta g_meta[kFastReadSlots];
-        inline size_t   g_nextVictim = 0;
+        alignas(64) inline HotSlot g_hot[kFastReadSlots];
+        inline SlotMeta            g_meta[kFastReadSlots];
+        inline size_t              g_nextVictim = 0;
 
-        // Branch-free, Pin-inlinable If callback for SIMD loads with power-of-2 size >= 8.
-        // Uses single-comparison unsigned range checks so GCC emits zero conditional jumps.
-        inline ADDRINT PIN_FAST_ANALYSIS_CALL CheckOrFastSkipReadSIMD(
-                const ADDRINT ea, const UINT32 accessSize)
-            {
-                const ADDRINT size    = accessSize;
-                const ADDRINT sizeM1  = size - 1;
-                const ADDRINT eaEndM1 = ea + sizeM1;
+        template <UINT32 AccessSize>
+        inline ADDRINT PIN_FAST_ANALYSIS_CALL CheckOrFastSkipReadSIMD(const ADDRINT ea) {
+            static_assert(AccessSize >= 8 && (AccessSize & (AccessSize - 1)) == 0);
 
-                ADDRINT anyHit = 0;
-                for (size_t i = 0; i < kFastReadSlots; ++i) {
-                    HotSlot& slot = g_hot[i];
+            ADDRINT anyHit = 0;
+            for (size_t i = 0; i < kFastReadSlots; ++i) {
+                HotSlot& slot = g_hot[i];
+                const ADDRINT off = ea - slot.base;
                 #if CAUTIOUS_RANGE_CHECK
-                    const ADDRINT inBuf =
-                        ((ea - slot.base) < slot.span) &
-                        ((eaEndM1 - slot.base) < slot.span);
+                    const ADDRINT inSlot =
+                        (off < slot.span) &
+                        ((off + (AccessSize - 1)) < slot.span);
                 #else
-                    const ADDRINT inBuf = (ea - slot.base) < slot.span;
+                    const ADDRINT inSlot = off < slot.span;
                 #endif
-                    const ADDRINT clean = (eaEndM1 - slot.dirtyLow) >= (slot.dirtySpan + sizeM1);
-                    const ADDRINT ok    = slot.budget >= size;
-                    const ADDRINT hit   = inBuf & clean & ok;
+                const ADDRINT hit = inSlot & (slot.budget >= AccessSize);
+                slot.budget -= hit * AccessSize; // compiles to shift + sub (zero branches)
+                anyHit |= hit;
+            }
 
-                    slot.budget -= (static_cast<ADDRINT>(0) - hit) & size;
-                    anyHit |= hit;
-                }
+            const ADDRINT inTarget = (TargetInstrumentation::IsInTargetRange(ea IF_COMMA_CAUTIOUS_RANGE_CHECK(AccessSize)) != 0);
 
-
-            const ADDRINT inTarget = (TargetInstrumentation::IsInTargetRange(ea IF_COMMA_CAUTIOUS_RANGE_CHECK(accessSize)) != 0);
-            
             return inTarget & (anyHit ^ 1);
         }
 
@@ -116,8 +106,6 @@ namespace TargetInstrumentation {
             ApproximateBufferArrayRecord* const buf,
             const ADDRINT  base,
             const ADDRINT  span,
-            const ADDRINT  dirtyLow,
-            const ADDRINT  dirtySpan,
             const uint64_t elementsAvailable,
             const uint32_t dataSizeShift)
         {
@@ -154,7 +142,7 @@ namespace TargetInstrumentation {
             }
 
             SyncAndDisarmSlot(idx);
-            g_hot[idx]  = { base, span, dirtyLow, dirtySpan, budgetBytes };
+            g_hot[idx]  = { base, span, budgetBytes };
             g_meta[idx] = { buf, budgetBytes, dataSizeShift };
         }
 

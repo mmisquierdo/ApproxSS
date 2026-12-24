@@ -123,7 +123,7 @@ namespace BorrowedMemory {
     #endif
 }
 
-class ApproximateBufferArrayRecord : public ApproximateBuffer {
+class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 	protected: 
 		std::unique_ptr<InjectionRecord[]> m_records;
         std::unique_ptr<uint8_t[]> m_readBackups;
@@ -191,18 +191,14 @@ class ApproximateBufferArrayRecord : public ApproximateBuffer {
 		void HandleMemoryReadScattered(IMULTI_ELEMENT_OPERAND const * const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
 		void HandleMemoryWriteScattered(IMULTI_ELEMENT_OPERAND const * const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) override;
 
+		
 		#if ENABLE_FAST_READ_SKIP
-			#if ENABLE_FAST_READ_SKIP
-			inline void CommitFastReadSkip(const uint64_t consumedBytes, const uint64_t consumedElems, const bool isThreadInjectionEnabled) {
-				const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled); // TODO: check if really necessary, but i think it is
-
-				this->m_periodLog.IncreaseAccess(shouldInject, AccessTypes::Read, static_cast<uint32_t>(consumedBytes));
-
-				if (shouldInject) {
-					this->m_faultInjector.ConsumeFastReadSkip(consumedElems);
-				}
+			inline void CommitFastReadSkip(const uint64_t consumedBytes, const uint64_t consumedElems) {
+				this->m_periodLog.IncreaseAccess(true, AccessTypes::Read, static_cast<uint32_t>(consumedBytes));
+				this->m_faultInjector.ConsumeFastReadSkip(consumedElems);
 			}
-			#endif
+
+			void TryArmFastReadSkip(const bool isThreadInjectionEnabled) override final;
 		#endif
 	};
 
