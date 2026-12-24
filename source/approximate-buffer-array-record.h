@@ -135,10 +135,10 @@ class ApproximateBufferArrayRecord : public ApproximateBuffer {
             size_t m_writeSupportRecordsCapacity = 0;
         #endif
 
-		/*static constexpr size_t kMaxDirtyIndices = 1024;
+		static constexpr size_t kMaxDirtyIndices = 1024;
         std::vector<uint32_t> m_dirtyIndices;
         bool m_dirtyListOverflow = false;
-        bool m_hasDirtyWrites    = false;*/
+        bool m_hasDirtyWrites    = false;
 
 		size_t m_highestInjectedElement;
 		size_t m_lowestInjectedElement;
