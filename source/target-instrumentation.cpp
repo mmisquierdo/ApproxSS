@@ -8,6 +8,7 @@ namespace TargetInstrumentation {
 	bool g_skipNonHeapChecks = false;
 	bool g_disableOverallMemCount = false;
 	bool g_disableTargetMemCount = false;
+    bool g_disableALLWriteInstrumentation = false;
 
 	/* ===================================================================== */
 	/* Register functions to track                                           */
@@ -247,6 +248,7 @@ namespace TargetInstrumentation {
 		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
 
 		const bool skipNonHeap     = g_skipNonHeapChecks;
+		const bool disableWritInst = g_disableALLWriteInstrumentation;
 		const bool countOverallMem = !g_disableOverallMemCount;
 	#if !PIN_LOCKED
 		const ADDRINT traceVersion = TRACE_Version(trace);
@@ -309,7 +311,7 @@ namespace TargetInstrumentation {
 				// in which case we account for and instrument both the read and the write.
 				for (UINT32 memOp = 0; memOp < memOperands; ++memOp) {
 					const BOOL isRead  = INS_MemoryOperandIsRead(ins, memOp);
-					const BOOL isWrite = INS_MemoryOperandIsWritten(ins, memOp);
+					const BOOL isWrite = !disableWritInst && INS_MemoryOperandIsWritten(ins, memOp);
 					if (!isRead && !isWrite) continue;
 
 					if (isScattered) {

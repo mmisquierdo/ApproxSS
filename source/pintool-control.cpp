@@ -501,7 +501,7 @@ namespace PintoolControl {
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
 
         #if ENABLE_FAST_READ_SKIP
-            ReArmActiveBuffers(g_mainThreadControl);
+            ReArmActiveBuffers(g_mainThreadControl); //TODO: retest improvements later 
         #endif
     }
 

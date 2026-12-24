@@ -285,10 +285,10 @@ KNOB<std::string> 	EnergyProfileFile(			KNOB_MODE_WRITEONCE, "pintool", "pfl", 	
 KNOB<std::string> 	AccessOutputFile(			KNOB_MODE_WRITEONCE, "pintool", "aof", 	"", "specify the memory access output log");
 KNOB<std::string> 	EnergyConsumptionOutputFile(KNOB_MODE_WRITEONCE, "pintool", "cof", 	"", "specify the energy consumpion output log");
 KNOB<UINT32>	 	RNGSeed(					KNOB_MODE_WRITEONCE, "pintool", "seed", decstr(std::numeric_limits<UINT32>::max()), "specify the initial (pseudo)random number generation seed (unsigned int)");
-KNOB<BOOL> 		  	KnobSkipNonHeapChecks(		KNOB_MODE_WRITEONCE, "pintool", "skip_non_heap_checks", "0", "Skip target-range instrumentation on stack (RSP) and RIP-relative operands (keeps byte counts exact)");
+KNOB<BOOL> 		  	KnobSkipNonHeapChecks(		KNOB_MODE_WRITEONCE, "pintool", "skip_non_heap_checks", "0", "Skip target-range instrumentation on stack (RSP) and RIP-relative operands, while keeping byte counts exact. For reap buffers only, otherwise approximation may be incomplete.");
 KNOB<BOOL> 			KnobDisableOverallMemCount(	KNOB_MODE_WRITEONCE, "pintool", "disable_overall_mem_count", "0", "Disable total read/write byte counting in Trace");
 KNOB<BOOL> 			KnobDisableTargetMemCount(	KNOB_MODE_WRITEONCE, "pintool", "disable_target_mem_count", "0", "Disable read/write byte counting from approximated target buffers");
-
+KNOB<BOOL> 		KnobDisableWriteInstrumentation(KNOB_MODE_WRITEONCE, "pintool", "disable_ALL_write_instrumentation", "0",  "Skip ALL memory write instrumentation. For read-only approx buffers: may result in data loss if the target application performs a write during approximation period!");
 
 /* ==================================================================== */
 /* Main																	*/
@@ -313,6 +313,7 @@ int main(const int argc, char* argv[]) {
 	TargetInstrumentation::g_skipNonHeapChecks		= KnobSkipNonHeapChecks.Value();
 	TargetInstrumentation::g_disableOverallMemCount	= KnobDisableOverallMemCount.Value();
 	TargetInstrumentation::g_disableTargetMemCount	= KnobDisableTargetMemCount.Value();
+	TargetInstrumentation::g_disableALLWriteInstrumentation = KnobDisableWriteInstrumentation.Value();
 
 	std::cout << std::string(50, '#') << std::endl;
 	std::cout << "ApproxSS initial seed: " << starting_seed << std::endl;
