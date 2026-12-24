@@ -95,6 +95,10 @@ namespace PintoolControl {
 
 
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId)) {
+        #if ENABLE_FAST_READ_SKIP
+            FastReadSkip::SyncAndDisarmAll();
+        #endif
+
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId))); 
         #else
@@ -104,6 +108,10 @@ namespace PintoolControl {
     }
 
     VOID disable_global_injection(IF_PIN_LOCKED(const THREADID threadId)) {
+        #if ENABLE_FAST_READ_SKIP
+            FastReadSkip::SyncAndDisarmAll();
+        #endif
+
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
         #else
@@ -117,6 +125,10 @@ namespace PintoolControl {
     }
 
    VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level) {
+        #if ENABLE_FAST_READ_SKIP
+            FastReadSkip::SyncAndDisarmAll();
+        #endif
+
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
         #else
@@ -138,6 +150,10 @@ namespace PintoolControl {
     }
 
     VOID end_level(IF_PIN_LOCKED(const THREADID threadId)) {
+        #if ENABLE_FAST_READ_SKIP
+            FastReadSkip::SyncAndDisarmAll();
+        #endif
+
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
         #else
@@ -159,6 +175,10 @@ namespace PintoolControl {
     }
 
     VOID next_period(const bool isLinearIncrement, const int64_t orNewSetValue) {
+        #if ENABLE_FAST_READ_SKIP
+            FastReadSkip::SyncAndDisarmAll();
+        #endif
+
         IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
 
         if (isLinearIncrement) {
@@ -347,6 +367,10 @@ namespace PintoolControl {
         const size_t dataSizeInBytes,
         const bool isPrecise)
     {
+        #if ENABLE_FAST_READ_SKIP
+            FastReadSkip::SyncAndDisarmAll();
+        #endif
+
         ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
         bool boundsChanged = false;
 
@@ -415,6 +439,10 @@ namespace PintoolControl {
         const ADDRINT end_address,
         const bool giveAwayRecords)
     {
+        #if ENABLE_FAST_READ_SKIP
+            FastReadSkip::SyncAndDisarmAll();
+        #endif
+
         ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
         bool boundsChanged = false;
 

@@ -3,7 +3,6 @@
 
 #include "approx-globals.h"
 #include "thread-control.h"
-#include "target-instrumentation.h"
 #include "general-buffer-table.h"
 
 namespace PintoolControl {
@@ -41,5 +40,8 @@ namespace PintoolControl {
         VOID ThreadFini(const THREADID threadId, CONTEXT const * const ctxt, const INT32 code, VOID * v);
     #endif
 }
+
+#include "target-instrumentation.h"
+
 
 #endif /* PINTOOL_CONTROL_H */

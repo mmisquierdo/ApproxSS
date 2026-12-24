@@ -284,6 +284,44 @@ class CustomInjector : public FaultInjector {
 				
 		#endif
 
+		#if ENABLE_FAST_READ_SKIP
+			#if MULTIPLE_BER_ELEMENT
+				inline uint64_t GetFastReadSkipElements(double const* const ber) const noexcept {
+					const BerSkipEntry& e0 = this->m_skipCache[0];
+					if (e0.ber == ber &&
+						#if LSB_DROPPING
+							e0.countStart == 0 &&
+						#endif
+						e0.bitDepth == this->GetBitDepth() &&
+						e0.mode == SkipMode::GeometricSkipNoAlways) {
+						return e0.elementsUntilNextFault;
+					}
+					return 0;
+				}
+
+				inline void ConsumeFastReadSkip(const uint64_t consumedElems) noexcept {
+					g_injectionCalls += consumedElems;
+					this->m_skipCache[0].elementsUntilNextFault -= consumedElems;
+				}
+			#else
+				inline uint64_t GetFastReadSkipElements(const double ber) const noexcept {
+					const size_t bitDepth = this->GetBitDepth();
+					const UniformSkipEntry& e0 = this->m_uniformSkipCache[0];
+					if (bitDepth > 0 && bitDepth <= 64 &&
+						e0.ber == ber &&
+						e0.useGeometric) {
+						return e0.bitsUntilNextFault / bitDepth;
+					}
+					return 0;
+				}
+
+				inline void ConsumeFastReadSkip(const uint64_t consumedElems) noexcept {
+					g_injectionCalls += consumedElems;
+					this->m_uniformSkipCache[0].bitsUntilNextFault -= consumedElems * this->GetBitDepth();
+				}
+			#endif
+		#endif
+
 		static FastRng64 fastRng;
 };
 

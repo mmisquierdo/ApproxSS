@@ -4,6 +4,8 @@
 
 #include "approximate-buffer-array-record.h"
 
+#include "target-instrumentation.h"
+
 namespace BorrowedMemory {
 	//if LONG_TERM_BUFFER
 		InjectionRecordPool g_injectionRecords;
@@ -740,6 +742,25 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 						readBer,
 						this
 						IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+
+					#if ENABLE_FAST_READ_SKIP
+						if (indexer.isPowerOfTwoSize && dataSize <= 8) {
+							const uint64_t elemsAvailable = this->m_faultInjector.GetFastReadSkipElements(readBer);
+							if (elemsAvailable > 0) {
+								const ADDRINT bufBase = this->initial();
+								const ADDRINT bufSpan = this->final() - bufBase;
+								ADDRINT dirtyLow  = 0;
+								ADDRINT dirtySpan = 0;
+								if (this->m_lowestInjectedElement < this->m_highestInjectedElement) {
+									dirtyLow  = bufBase + (this->m_lowestInjectedElement << indexer.dataSizeShift);
+									dirtySpan = (this->m_highestInjectedElement - this->m_lowestInjectedElement) << indexer.dataSizeShift;
+								}
+								FastReadSkip::ArmSlot(
+									this, bufBase, bufSpan, dirtyLow, dirtySpan,
+									elemsAvailable, indexer.dataSizeShift);
+							}
+						}
+					#endif
 				} else {
 					const ADDRINT finalAddress = initialAddress + accessSize;
 					for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += dataSize) {

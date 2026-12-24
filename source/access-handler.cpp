@@ -54,6 +54,10 @@ namespace AccessHandler {
         if (__builtin_expect(approxBuffer != nullptr, 0)) {
             const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
 
+            #if ENABLE_FAST_READ_SKIP
+                FastReadSkip::SyncAndDisarmBuffer(approxBuffer);
+            #endif
+
             #if BUFFERS_LAYERED_COUNTER
                 g_buffersAccessCounter[accessType] += accessSizeInBytes;
             #endif
@@ -91,6 +95,10 @@ namespace AccessHandler {
     template <ScatteredHandlerFn Function>
     VOID CheckAndForwardScattered(IF_PIN_LOCKED_COMMA(const THREADID threadId) IMULTI_ELEMENT_OPERAND const* const memOpInfo IF_COMMA_BUFFER_LAYERED(const size_t accessType)) {
         const ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
+
+    #if ENABLE_FAST_READ_SKIP
+        FastReadSkip::SyncAndDisarmAll();
+    #endif
 
         // Bail out before any virtual calls on IMULTI_ELEMENT_OPERAND
     #if PIN_LOCKED

@@ -136,6 +136,12 @@ constexpr size_t BYTE_SIZE = 8;
 	#define IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(X)
 #endif
 
+#if !PIN_LOCKED && !DISTANCE_BASED_FAULT_INJECTOR && !ENABLE_PASSIVE_INJECTION
+	#define ENABLE_FAST_READ_SKIP 1
+#else
+	#define ENABLE_FAST_READ_SKIP 0
+#endif
+
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 

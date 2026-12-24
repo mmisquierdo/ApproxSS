@@ -205,14 +205,6 @@ namespace TargetInstrumentation {
 	/* Memory Access Instrumentation                                         */
 	/* ===================================================================== */
 
-	static ADDRINT PIN_FAST_ANALYSIS_CALL IsInTargetRange(const ADDRINT ea IF_COMMA_CAUTIOUS_RANGE_CHECK(const UINT32 size)) {
-		#if !CAUTIOUS_RANGE_CHECK
-			return (ea - PintoolControl::g_targetBounds.minimum_address) < PintoolControl::g_targetBounds.span;
-		#else
-			return (ea < PintoolControl::g_targetBounds.maximum_address) & ((ea + size) > PintoolControl::g_targetBounds.minimum_address);
-		#endif
-	}
-
 	// Batched BBL total-byte updates (called at most once per BBL)
 	static VOID PIN_FAST_ANALYSIS_CALL AddBblRead(IF_PIN_LOCKED_COMMA(const THREADID tid) const UINT32 readBytes) {
 		AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) readBytes);
@@ -251,7 +243,7 @@ namespace TargetInstrumentation {
 		#endif
 	}
 
-VOID Trace(TRACE trace, VOID* v) {
+    VOID Trace(TRACE trace, VOID* v) {
 		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
 
 		const bool skipNonHeap     = g_skipNonHeapChecks;
@@ -381,14 +373,28 @@ VOID Trace(TRACE trace, VOID* v) {
 								? (AFUNPTR)AccessHandler::HandleMemoryReadSIMD
 								: (AFUNPTR)AccessHandler::HandleMemoryRead;
 
-							INS_InsertIfCall(
-								ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
-								IARG_FAST_ANALYSIS_CALL,
-								IARG_MEMORYOP_EA, memOp,
-							#if CAUTIOUS_RANGE_CHECK
-								IARG_UINT32, staticSize,
-							#endif
-								IARG_END);
+						#if ENABLE_FAST_READ_SKIP
+							const bool useFastReadSkip =
+								isSimd && (staticSize >= 8) && ((staticSize & (staticSize - 1)) == 0);
+							if (useFastReadSkip) {
+								INS_InsertIfCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_MEMORYOP_EA, memOp,
+									IARG_UINT32, staticSize,
+									IARG_END);
+							} else
+						#endif
+							{
+								INS_InsertIfCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_MEMORYOP_EA, memOp,
+								#if CAUTIOUS_RANGE_CHECK
+									IARG_UINT32, staticSize,
+								#endif
+									IARG_END);
+							}
 
 							INS_InsertThenCall(
 								ins, IPOINT_BEFORE, thenFn,
