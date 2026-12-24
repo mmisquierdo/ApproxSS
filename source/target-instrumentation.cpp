@@ -323,6 +323,7 @@ namespace TargetInstrumentation {
 						if (isRead) {
 							INS_InsertPredicatedCall(
 								ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryReadScattered,
+								IARG_FAST_ANALYSIS_CALL,
 								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 								IARG_MULTI_ELEMENT_OPERAND, op,
 								IARG_END);
@@ -330,6 +331,7 @@ namespace TargetInstrumentation {
 						if (isWrite) {
 							INS_InsertPredicatedCall(
 								ins, IPOINT_BEFORE, (AFUNPTR)AccessHandler::HandleMemoryWriteScattered,
+								IARG_FAST_ANALYSIS_CALL,
 								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 								IARG_MULTI_ELEMENT_OPERAND, op,
 								IARG_END);
@@ -386,6 +388,7 @@ namespace TargetInstrumentation {
 
 							INS_InsertThenCall(
 								ins, IPOINT_BEFORE, thenFn,
+								IARG_FAST_ANALYSIS_CALL,
 								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 								IARG_MEMORYOP_EA, memOp,
 								IARG_UINT32, staticSize,
@@ -408,6 +411,7 @@ namespace TargetInstrumentation {
 
 							INS_InsertThenCall(
 								ins, IPOINT_BEFORE, thenFn,
+								IARG_FAST_ANALYSIS_CALL,
 								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 								IARG_MEMORYOP_EA, memOp,
 								IARG_UINT32, staticSize,
@@ -478,6 +482,7 @@ namespace TargetInstrumentation {
 
 							INS_InsertThenCall(
 								ins, IPOINT_BEFORE, thenFn,
+								IARG_FAST_ANALYSIS_CALL,
 								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 								IARG_MEMORYOP_EA, memOp,
 								IARG_MEMORYOP_SIZE, memOp,
@@ -511,6 +516,7 @@ namespace TargetInstrumentation {
 
 							INS_InsertThenCall(
 								ins, IPOINT_BEFORE, thenFn,
+								IARG_FAST_ANALYSIS_CALL,
 								IF_PIN_LOCKED_COMMA(IARG_THREAD_ID)
 								IARG_MEMORYOP_EA, memOp,
 								IARG_MEMORYOP_SIZE, memOp,
