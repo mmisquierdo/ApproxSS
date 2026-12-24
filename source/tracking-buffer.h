@@ -16,6 +16,7 @@ class TrackingBuffer : public SizedRange, public BufferInterface {
 
 		PeriodLog<isPrecise> m_periodLog;
 		BufferLogs<isPrecise> m_bufferLogs;
+		bool m_hasLivePeriodLog = true;
 
         void ResetOrRestorePeriodLog(const int64_t period);
         void StoreCurrentPeriodLog();

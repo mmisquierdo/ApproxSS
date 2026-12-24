@@ -5,7 +5,7 @@
 #include "approximate-buffer-array-record.h"
 
 namespace BorrowedMemory {
-	//#if LONG_TERM_BUFFER
+	//if LONG_TERM_BUFFER
 		InjectionRecordPool g_injectionRecords;
 		ReadBackupsPool g_readBackups;
 
@@ -34,71 +34,46 @@ ApproximateBufferArrayRecord::~ApproximateBufferArrayRecord() {
 
 //MUST LOCK
 void ApproximateBufferArrayRecord::InitializeRecordsAndBackups(const int64_t period) {
-	this->m_lowestInjectedElement = this->GetIndexFromAddress(this->m_finalAddress); // should generate a valid (non-crashing) element
-	this->m_highestInjectedElement = this->GetIndexFromAddress(this->m_initialAddress);
+    this->m_lowestInjectedElement  = this->GetIndexFromAddress(this->m_finalAddress);
+    this->m_highestInjectedElement = this->GetIndexFromAddress(this->m_initialAddress);
+    //this->m_dirtyIndices.clear();
+    //this->m_dirtyListOverflow = false;
+    //this->m_hasDirtyWrites    = false;
 
-	using namespace BorrowedMemory;
-
-	const InjectionRecordPool::iterator recordIt = g_injectionRecords.find(this->GetNumberOfElements());
-	if (recordIt != g_injectionRecords.cend()) {
-		this->m_records = std::unique_ptr<InjectionRecord[]>(recordIt->second.release());
-		g_injectionRecords.erase(recordIt);
-	} else {
-		this->m_records = std::make_unique<InjectionRecord[]>(this->GetNumberOfElements());
-	}
-
-	const ReadBackupsPool::iterator readIt = g_readBackups.find(this->GetTotalNecessaryReadBackupSize());
-	if (readIt != g_readBackups.cend()) {
-		this->m_readBackups = std::unique_ptr<uint8_t[]>(readIt->second.release());
-		g_readBackups.erase(readIt);
-	} else {
-		//this->m_readBackups = std::unique_ptr<uint8_t[]>((uint8_t*) std::malloc(this->GetTotalNecessaryReadBackupSize())); //"not supported" by Pin 4.0
-		//this->m_readBackups = std::make_unique_for_overwrite<uint8_t[]>(this->GetTotalNecessaryReadBackupSize()); //requires C++20, stuck in C++17 by Pin 4.0
-
-		this->m_readBackups = std::unique_ptr<uint8_t[]>(new uint8_t[this->GetTotalNecessaryReadBackupSize()]);
-	}
+    this->m_records = BorrowedMemory::g_injectionRecords.Acquire(this->GetNumberOfElements(), this->m_recordsCapacity);
+    this->m_readBackups = BorrowedMemory::g_readBackups.Acquire(this->GetTotalNecessaryReadBackupSize(), this->m_readBackupsCapacity);
 
 	#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
-		const WriteSupportRecordPool::iterator writeIt = g_writeSupportRecordPool.find(this->GetNumberOfElements());
-		if (writeIt != g_writeSupportRecordPool.cend()) {
-			this->m_writeSupportRecords = std::unique_ptr<WriteSupportRecord[]>(writeIt->second.release());
-			g_writeSupportRecordPool.erase(writeIt);
-		} else {
-			//this->m_writeSupportRecords = std::unique_ptr<WriteSupportRecord[]>((WriteSupportRecord*) std::malloc(sizeof(WriteSupportRecord) * this->GetNumberOfElements())); // "not supported" in Pin 4.0
-			this->m_writeSupportRecords = std::unique_ptr<WriteSupportRecord[]>(new WriteSupportRecord[this->GetNumberOfElements()]);
-		}
-	#endif
+        this->m_writeSupportRecords = BorrowedMemory::g_writeSupportRecordPool.Acquire(this->GetNumberOfElements(), this->m_writeSupportRecordsCapacity);
+    #endif
 }
-
 
 //MUST LOCK
 void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAwayRecords) {
-	ApproximateBuffer::GiveAwayRecordsAndBackups(giveAwayRecords);
+    ApproximateBuffer::GiveAwayRecordsAndBackups(giveAwayRecords);
 
-	if (giveAwayRecords) {
-		BorrowedMemory::g_injectionRecords.insert({this->GetNumberOfElements(), std::unique_ptr<InjectionRecord[]>(this->m_records.release())});
-		BorrowedMemory::g_readBackups.insert({this->GetTotalNecessaryReadBackupSize(), std::unique_ptr<uint8_t[]>(this->m_readBackups.release())});
+    if (giveAwayRecords) {
+        BorrowedMemory::g_injectionRecords.Release(std::move(this->m_records), this->m_recordsCapacity);
+        BorrowedMemory::g_readBackups.Release(std::move(this->m_readBackups), this->m_readBackupsCapacity);
 
-		#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
-			BorrowedMemory::g_writeSupportRecordPool.insert({this->GetNumberOfElements(), std::unique_ptr<WriteSupportRecord[]>(this->m_writeSupportRecords.release())});
-		#endif
+        #if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+            BorrowedMemory::g_writeSupportRecordPool.Release(std::move(this->m_writeSupportRecords), this->m_writeSupportRecordsCapacity);
+        #endif
+    } else {
+        this->m_records.reset();
+        this->m_readBackups.reset();
 
-		#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
-			BorrowedMemory::g_lastAccessPeriodPool.insert({this->GetNumberOfElements(), std::unique_ptr<int64_t[]>(this->m_lastAccessPeriod.release())});
-		#endif
+        #if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+            this->m_writeSupportRecords.reset();
+        #endif
+    }
 
-	} else {
-		this->m_records.reset();
-		this->m_readBackups.reset();
+    this->m_recordsCapacity     = 0;
+    this->m_readBackupsCapacity = 0;
 
-		#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
-			this->m_writeSupportRecords.reset();
-		#endif
-
-		#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
-			this->m_lastAccessPeriod.reset();
-		#endif
-	}
+    #if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+        this->m_writeSupportRecordsCapacity = 0;
+    #endif
 }
 
 //WAS LOCKED

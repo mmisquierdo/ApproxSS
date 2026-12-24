@@ -44,6 +44,7 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 		#if ENABLE_PASSIVE_INJECTION
 			#if !DISTANCE_BASED_FAULT_INJECTOR
 				std::unique_ptr<int64_t[]> m_lastAccessPeriod;
+            	size_t m_lastAccessPeriodCapacity = 0;
 				void UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize);
 				void UpdateLastAccessPeriod(const ADDRINT accessedAddress);
 				void UpdateLastAccessPeriod(const size_t elementIndex);

@@ -45,7 +45,11 @@ int64_t TrackingBuffer<isPrecise>::GetBufferId() const {
 //MUST LOCK
 template <bool isPrecise>
 void TrackingBuffer<isPrecise>::StoreCurrentPeriodLog() {
-	this->m_bufferLogs[this->m_periodLog.m_period] = std::make_unique<PeriodLog<isPrecise>>(this->m_periodLog, this->GetBitDepth());
+    if (!this->m_hasLivePeriodLog) {
+        return;
+    }
+    this->m_bufferLogs[this->m_periodLog.m_period] = std::make_unique<PeriodLog<isPrecise>>(this->m_periodLog, this->GetBitDepth());
+    this->m_hasLivePeriodLog = false;
 }
 
 //WAS LOCKED
@@ -56,14 +60,22 @@ void TrackingBuffer<isPrecise>::NextPeriod(const int64_t period) {
 }
 
 template <bool isPrecise>
-void TrackingBuffer<isPrecise>::ResetOrRestorePeriodLog(const int64_t period) { //TODO: FIX? THIS IS PROBABLY WRONG, ITS CONSIDERING LINEAR PERIODS I THINK
+void TrackingBuffer<isPrecise>::ResetOrRestorePeriodLog(const int64_t period) {
+    if (this->m_hasLivePeriodLog) {
+        if (__builtin_expect(this->m_periodLog.m_period == period, 1)) {
+            return; // mame-period reactivation: m_periodLog is already live in place
+        }
+        this->StoreCurrentPeriodLog();
+    }
+
     const auto it = this->m_bufferLogs.find(period);
-	if (it != this->m_bufferLogs.cend()) {
-		this->m_periodLog = PeriodLog<isPrecise>(*(it->second.get()), this->GetBitDepth());
-		this->m_bufferLogs.erase(it);
-	} else {
-		this->m_periodLog.ResetCounts(period, this->GetBitDepth());
-	}
+    if (it != this->m_bufferLogs.cend()) {
+        this->m_periodLog = PeriodLog<isPrecise>(*(it->second.get()), this->GetBitDepth());
+        this->m_bufferLogs.erase(it);
+    } else {
+        this->m_periodLog.ResetCounts(period, this->GetBitDepth());
+    }
+    this->m_hasLivePeriodLog = true;
 }
 
 //MUST LOCK
@@ -102,9 +114,19 @@ void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, s
 
 	const InjectionConfigurationReference& referenceConfiguration = this->GetInjectionConfigurationReference();
 
-	for (const auto& [_, bufLog] : this->m_bufferLogs) {
+	bool emittedLive = !this->m_hasLivePeriodLog;
+	for (const auto& [periodKey, bufLog] : this->m_bufferLogs) {
+		if (!emittedLive && this->m_periodLog.m_period < periodKey) {
+			++activePeriodsCount;
+			this->m_periodLog.WriteAccessLogToFile(outputLog, this->GetBitDepth(), this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+			emittedLive = true;
+		}
 		++activePeriodsCount;
 		bufLog->WriteAccessLogToFile(outputLog, this->GetBitDepth(), this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+	}
+	if (!emittedLive) {
+		++activePeriodsCount;
+		this->m_periodLog.WriteAccessLogToFile(outputLog, this->GetBitDepth(), this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
 	}
 
 	if (!IsAccessBufferCountVirgin(bufferAccessedBytes)) {
@@ -136,9 +158,19 @@ void TrackingBuffer<isPrecise>::WriteEnergyLogToFile(std::ofstream& outputLog, s
 	std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size> bufferEnergy;
 	std::fill_n(bufferEnergy.data()->data(), ConsumptionType::Size * ErrorCategory::Size, -std::numeric_limits<double>::denorm_min());
 
-	for (const auto& [_, bufLog] : this->m_bufferLogs) {
+	bool emittedLive = !this->m_hasLivePeriodLog;
+	for (const auto& [periodKey, bufLog] : this->m_bufferLogs) {
+		if (!emittedLive && this->m_periodLog.m_period < periodKey) {
+			++activePeriodsCount;
+			this->m_periodLog.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, this->GetBitDepth(), this->m_dataSizeInBytes, this->GetSoftwareBufferSizeInBytes(), padding);
+			emittedLive = true;
+		}
 		++activePeriodsCount;
 		bufLog->WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, this->GetBitDepth(), this->m_dataSizeInBytes, this->GetSoftwareBufferSizeInBytes(), padding);
+	}
+	if (!emittedLive) {
+		++activePeriodsCount;
+		this->m_periodLog.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, this->GetBitDepth(), this->m_dataSizeInBytes, this->GetSoftwareBufferSizeInBytes(), padding);
 	}
 
 	if (WasEnergySpent(bufferEnergy)) {

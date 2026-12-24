@@ -20,26 +20,15 @@ void ApproximateBuffer::InitializeRecordsAndBackups(const int64_t period) {
 	#if ENABLE_PASSIVE_INJECTION
 		#if !DISTANCE_BASED_FAULT_INJECTOR
 			using namespace BorrowedMemory;
-			const LastAccessPeriodPool::iterator accessIt = g_lastAccessPeriodPool.find(this->GetNumberOfElements());
-			if (accessIt != g_lastAccessPeriodPool.cend()) {
-				this->m_lastAccessPeriod = std::unique_ptr<int64_t[]>(accessIt->second.release());
-				g_lastAccessPeriodPool.erase(accessIt);
+			this->m_lastAccessPeriod = BorrowedMemory::g_lastAccessPeriodPool.Acquire(this->GetNumberOfElements(), this->m_lastAccessPeriodCapacity);
 			
-
-				#if CAUTIOUS_LASTACCESSPERIOD_TAKEOVER
-					std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
-				#else
-					if (this->m_lastAccessPeriod[0] != period && this->m_lastAccessPeriod[this->GetNumberOfElements()-1] != period) { // should be safe enough 
-						std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
-					}
-				#endif
-			} else {
-				//this->m_lastAccessPeriod = std::unique_ptr<uint64_t[]>((uint64_t*) std::malloc(this->GetNumberOfElements() * sizeof(uint64_t))); "not supported" by Pin 4.0
-				//this->m_lastAccessPeriod = std::make_unique_for_overwrite<uint64_t[]>(this->GetNumberOfElements()); "not supported" by Pin 4.0, requires C++20
-				
-				this->m_lastAccessPeriod = std::unique_ptr<int64_t[]>(new int64_t[this->GetNumberOfElements()]);
+			#if CAUTIOUS_LASTACCESSPERIOD_TAKEOVER
 				std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
-			}
+			#else
+				if (this->m_lastAccessPeriod[0] != period && this->m_lastAccessPeriod[this->GetNumberOfElements()-1] != period) { // should be safe enough 
+					std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
+				}
+			#endif
 		#else
 			this->m_lastPassiveInjectionPeriod = period;
 		#endif
@@ -50,10 +39,11 @@ void ApproximateBuffer::InitializeRecordsAndBackups(const int64_t period) {
 void ApproximateBuffer::GiveAwayRecordsAndBackups(const bool giveAwayRecords) {
 	#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
 		if (giveAwayRecords) {
-				BorrowedMemory::g_lastAccessPeriodPool.insert({this->GetNumberOfElements(), std::unique_ptr<int64_t[]>(this->m_lastAccessPeriod.release())});
-			} else {
-				this->m_lastAccessPeriod.reset();
-			}
+			BorrowedMemory::g_lastAccessPeriodPool.Release(std::move(this->m_lastAccessPeriod), this->m_lastAccessPeriodCapacity);
+		} else {
+			this->m_lastAccessPeriod.reset();
+		}
+		this->m_lastAccessPeriodCapacity = 0;
 	#endif
 }
 
