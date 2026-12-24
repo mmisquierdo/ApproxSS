@@ -156,6 +156,63 @@ uint64_t CustomInjector::DrawGeometricSkip(const double invLogSurvival) noexcept
     return static_cast<uint64_t>(d);
 }
 
+void CustomInjector::ApplyFlipMask(
+	uint8_t* const __restrict__ data,
+	const size_t bitDepth,
+	const uint64_t flipMask,
+	ApproximateBuffer* const toBackup
+	IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+{
+	if (toBackup) {
+		toBackup->BackupReadData(data);
+	}
+
+	switch (__builtin_expect(bitDepth, 8)) {
+		case 64: {
+			uint64_t v;
+			std::memcpy(&v, data, sizeof(v));
+			v ^= flipMask;
+			std::memcpy(data, &v, sizeof(v));
+			break;
+		}
+		case 32: {
+			uint32_t v;
+			std::memcpy(&v, data, sizeof(v));
+			v ^= static_cast<uint32_t>(flipMask);
+			std::memcpy(data, &v, sizeof(v));
+			break;
+		}
+		case 16: {
+			uint16_t v;
+			std::memcpy(&v, data, sizeof(v));
+			v ^= static_cast<uint16_t>(flipMask);
+			std::memcpy(data, &v, sizeof(v));
+			break;
+		}
+		case 8:
+			data[0] ^= static_cast<uint8_t>(flipMask);
+			break;
+		default: {
+			uint64_t m = flipMask;
+			do {
+				const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
+				data[bit >> 3] ^= static_cast<uint8_t>(1u << (bit & 7u));
+				m &= (m - 1);
+			} while (m != 0);
+			break;
+		}
+	}
+
+	#if LOG_FAULTS
+		uint64_t m = flipMask;
+		do {
+			const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
+			++injectedByBit[bit];
+			m &= (m - 1);
+		} while (m != 0);
+	#endif
+}
+
 #if MULTIPLE_BER_ELEMENT
 	CustomInjector::BerSkipEntry& CustomInjector::PopulateSkipEntrySlow(double const* const ber, const size_t countStart, const size_t bitDepth) noexcept {
 		// Prefer an unused slot before evicting round-robin
@@ -201,7 +258,7 @@ uint64_t CustomInjector::DrawGeometricSkip(const double invLogSurvival) noexcept
 		if (entry.activeRandomMask == 0) {
 			entry.mode = SkipMode::AllDeterministic;
 		} else if (suffixAny < 0.25 && logSurvival < 0.0) {
-			entry.mode                   = SkipMode::GeometricSkip;
+			entry.mode = (entry.alwaysFlipMask == 0) ? SkipMode::GeometricSkipNoAlways : SkipMode::GeometricSkipWithAlways;
 			entry.invLogSurvival         = 1.0 / logSurvival;
 			entry.elementsUntilNextFault = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
 		} else {
@@ -317,7 +374,18 @@ uint64_t CustomInjector::DrawGeometricSkip(const double invLogSurvival) noexcept
 		BerSkipEntry& entry = this->GetOrInitSkipEntry(ber, countStart, bitDepth);
 		uint64_t flipMask   = entry.alwaysFlipMask;
 
-		if (__builtin_expect(entry.mode == SkipMode::GeometricSkip, 1)) {
+		if (__builtin_expect(entry.mode == SkipMode::GeometricSkipNoAlways, 1)) {
+			if (__builtin_expect(entry.elementsUntilNextFault > 0, 1)) {
+				--entry.elementsUntilNextFault;
+				#if LSB_DROPPING
+					return false;
+				#else
+					return;
+				#endif
+			}
+			flipMask = CustomInjector::SampleConditionalBits(entry, ber);
+			entry.elementsUntilNextFault = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+		} else if (entry.mode == SkipMode::GeometricSkipWithAlways) {
 			if (__builtin_expect(entry.elementsUntilNextFault > 0, 1)) {
 				--entry.elementsUntilNextFault;
 			} else {
@@ -395,6 +463,64 @@ uint64_t CustomInjector::DrawGeometricSkip(const double invLogSurvival) noexcept
 		#if LSB_DROPPING
 			return flipMask != 0;
 		#endif
+	}
+
+	void CustomInjector::InjectFaultBatchSlow(
+		uint8_t* const __restrict__ data,
+		const size_t numElements,
+		const size_t dataSize,
+		double const* const __restrict__ ber,
+		ApproximateBuffer* const toBackup
+		IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+	{
+		static_assert(CustomInjector::bitMask == 0b01 && BYTE_SIZE == 8, "Direct flipMask XOR assumes 1-bit mask and 8-bit bytes");
+
+		if (__builtin_expect(!CustomInjector::HasActiveBER(ber), 0)) {
+			g_injectionCalls += numElements;
+			return;
+		}
+
+		const size_t bitDepth = this->GetBitDepth();
+		if (__builtin_expect(bitDepth == 0, 0)) {
+			g_injectionCalls += numElements;
+			return;
+		}
+
+		if (__builtin_expect(bitDepth <= 64, 1)) {
+			BerSkipEntry& entry = this->GetOrInitSkipEntry(ber, 0, bitDepth);
+			if (__builtin_expect(entry.mode == SkipMode::GeometricSkipNoAlways, 1)) {
+				g_injectionCalls += numElements;
+
+				if (__builtin_expect(entry.elementsUntilNextFault >= numElements, 1)) {
+					entry.elementsUntilNextFault -= numElements;
+					return;
+				}
+
+				size_t elem = static_cast<size_t>(entry.elementsUntilNextFault);
+				while (elem < numElements) {
+					const uint64_t flipMask = CustomInjector::SampleConditionalBits(entry, ber);
+					CustomInjector::ApplyFlipMask(
+						data + elem * dataSize, bitDepth, flipMask, toBackup
+						IF_COMMA_LOGGING_FAULTS(injectedByBit));
+
+					const uint64_t skip    = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+					const size_t remaining = numElements - elem - 1;
+					if (__builtin_expect(skip >= remaining, 1)) {
+						entry.elementsUntilNextFault = skip - remaining;
+						return;
+					}
+					elem += 1 + static_cast<size_t>(skip);
+				}
+				return;
+			}
+		}
+
+		// Rare fallback (bitDepth > 64, alwaysFlipMask != 0, DirectPerBit, AllDeterministic)
+		for (size_t i = 0; i < numElements; ++i) {
+			this->InjectFault(
+				data + i * dataSize, ber, toBackup
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
 	}
 #else
 	CustomInjector::UniformSkipEntry& CustomInjector::PopulateUniformSkipEntrySlow(const double ber) noexcept	{
@@ -637,6 +763,67 @@ uint64_t CustomInjector::DrawGeometricSkip(const double invLogSurvival) noexcept
 	#if LSB_DROPPING
 		return flipMask != 0;
 	#endif
+	}
+
+	void CustomInjector::InjectFaultBatchSlow(
+		uint8_t* const __restrict__ data,
+		const size_t numElements,
+		const size_t dataSize,
+		const double ber,
+		ApproximateBuffer* const toBackup
+		IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+	{
+		static_assert(CustomInjector::bitMask == 0b01 && BYTE_SIZE == 8, "Direct flipMask XOR assumes 1-bit mask and 8-bit bytes");
+
+		if (__builtin_expect(!CustomInjector::HasActiveBER(ber) || ber <= 0.0, 0)) {
+			g_injectionCalls += numElements;
+			return;
+		}
+
+		const size_t bitDepth = this->GetBitDepth();
+		if (__builtin_expect(bitDepth == 0, 0)) {
+			g_injectionCalls += numElements;
+			return;
+		}
+
+		if (__builtin_expect(bitDepth <= 64 && ber < 1.0, 1)) {
+			UniformSkipEntry& entry = this->GetOrInitUniformSkipEntry(ber);
+			if (__builtin_expect(entry.useGeometric, 1)) {
+				g_injectionCalls += numElements;
+
+				const uint64_t totalBits = static_cast<uint64_t>(numElements) * bitDepth;
+				if (__builtin_expect(entry.bitsUntilNextFault >= totalBits, 1)) {
+					entry.bitsUntilNextFault -= totalBits;
+					return;
+				}
+
+				size_t elem = static_cast<size_t>(entry.bitsUntilNextFault / bitDepth);
+				entry.bitsUntilNextFault %= bitDepth;
+
+				while (true) {
+					const uint64_t flipMask = CustomInjector::SampleUniformHits(entry, 0, bitDepth);
+					CustomInjector::ApplyFlipMask(
+						data + elem * dataSize, bitDepth, flipMask, toBackup
+						IF_COMMA_LOGGING_FAULTS(injectedByBit));
+
+					const uint64_t remainingBits = static_cast<uint64_t>(numElements - elem - 1) * bitDepth;
+					if (__builtin_expect(entry.bitsUntilNextFault >= remainingBits, 1)) {
+						entry.bitsUntilNextFault -= remainingBits;
+						return;
+					}
+
+					elem += 1 + static_cast<size_t>(entry.bitsUntilNextFault / bitDepth);
+					entry.bitsUntilNextFault %= bitDepth;
+				}
+			}
+		}
+
+		// Rare fallback (bitDepth > 64, ber >= 1.0, or high-BER direct bit path)
+		for (size_t i = 0; i < numElements; ++i) {
+			this->InjectFault(
+				data + i * dataSize, ber, toBackup
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
 	}
 #endif // MULTIPLE_BER_ELEMENT
 

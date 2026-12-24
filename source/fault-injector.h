@@ -127,11 +127,19 @@ class CustomInjector : public FaultInjector {
 
 		[[gnu::noinline, gnu::cold]] static uint64_t DrawGeometricSkip(double invLogSurvival) noexcept;
 
+		static void ApplyFlipMask(
+			uint8_t* const __restrict__ data,
+			const size_t bitDepth,
+			const uint64_t flipMask,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+
 		#if MULTIPLE_BER_ELEMENT
 			enum class SkipMode : uint8_t {
-				AllDeterministic = 0, // Every bit has ber[k] <= 0.0 or ber[k] >= 1.0
-				GeometricSkip    = 1, // Low p_any: O(1) countdown + exact conditional hit sampling
-				DirectPerBit     = 2  // High p_any (>= 0.25): fast xoshiro256++ per-bit loop
+				AllDeterministic        = 0, // Every bit has ber[k] <= 0.0 or ber[k] >= 1.0
+				GeometricSkipNoAlways   = 1, // Low p_any AND alwaysFlipMask == 0 (fast batch skip)
+				GeometricSkipWithAlways = 2, // Low p_any AND alwaysFlipMask != 0
+				DirectPerBit            = 3  // High p_any (>= 0.25): fast xoshiro256++ per-bit loop
 			};
 
 			struct BerSkipEntry {
@@ -169,6 +177,44 @@ class CustomInjector : public FaultInjector {
 			[[gnu::noinline, gnu::cold]] BerSkipEntry& PopulateSkipEntrySlow(double const* const ber, const size_t countStart, const size_t bitDepth) noexcept;
 
 			[[gnu::noinline, gnu::cold]] static uint64_t SampleConditionalBits(const BerSkipEntry& entry, double const* const __restrict__ ber) noexcept;
+
+			[[gnu::noinline, gnu::cold]] void InjectFaultBatchSlow(
+				uint8_t* const __restrict__ data,
+				const size_t numElements,
+				const size_t dataSize,
+				double const* const __restrict__ ber,
+				ApproximateBuffer* const toBackup
+				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+
+			[[gnu::always_inline]] inline void InjectFaultBatch(
+				uint8_t* const __restrict__ data,
+				const size_t numElements,
+				const size_t dataSize,
+				double const* const __restrict__ ber,
+				ApproximateBuffer* const toBackup
+				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+			{
+				if (__builtin_expect(numElements == 0, 0)) {
+					return;
+				}
+
+				BerSkipEntry& e0 = this->m_skipCache[0];
+				if (__builtin_expect(
+						e0.ber == ber &&
+						#if LSB_DROPPING
+							e0.countStart == 0 &&
+						#endif
+						e0.bitDepth == this->GetBitDepth() &&
+						e0.mode == SkipMode::GeometricSkipNoAlways &&
+						e0.elementsUntilNextFault >= numElements, 1)) {
+					g_injectionCalls += numElements;
+					e0.elementsUntilNextFault -= numElements;
+					return;
+				}
+
+				this->InjectFaultBatchSlow(data, numElements, dataSize, ber, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+			}
+
 		#else
 			struct UniformSkipEntry {
 				double ber                  = -1.0; // negative sentinel = unused slot
@@ -197,6 +243,45 @@ class CustomInjector : public FaultInjector {
 			[[gnu::noinline, gnu::cold]] UniformSkipEntry& PopulateUniformSkipEntrySlow(const double ber) noexcept;
 
 			[[gnu::noinline, gnu::cold]] static uint64_t SampleUniformHits(UniformSkipEntry& entry, const size_t countStart, const size_t bitDepth) noexcept;
+
+			[[gnu::noinline, gnu::cold]] void InjectFaultBatchSlow(
+				uint8_t* const __restrict__ data,
+				const size_t numElements,
+				const size_t dataSize,
+				const double ber,
+				ApproximateBuffer* const toBackup
+				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+
+			[[gnu::always_inline]] inline void InjectFaultBatch(
+				uint8_t* const __restrict__ data,
+				const size_t numElements,
+				const size_t dataSize,
+				const double ber,
+				ApproximateBuffer* const toBackup
+				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+			{
+				if (__builtin_expect(numElements == 0, 0)) {
+					return;
+				}
+
+				const size_t bitDepth    = this->GetBitDepth();
+				UniformSkipEntry& e0     = this->m_uniformSkipCache[0];
+				const uint64_t totalBits = static_cast<uint64_t>(numElements) * bitDepth;
+				if (__builtin_expect(
+						bitDepth > 0 && bitDepth <= 64 &&
+						e0.ber == ber &&
+						e0.useGeometric &&
+						e0.bitsUntilNextFault >= totalBits, 1)) {
+					g_injectionCalls += numElements;
+					e0.bitsUntilNextFault -= totalBits;
+					return;
+				}
+
+				this->InjectFaultBatchSlow(
+					data, numElements, dataSize, ber, toBackup
+					IF_COMMA_LOGGING_FAULTS(injectedByBit));
+			}
+				
 		#endif
 
 		static FastRng64 fastRng;

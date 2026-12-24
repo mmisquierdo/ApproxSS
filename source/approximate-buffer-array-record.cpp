@@ -566,38 +566,68 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPE
 
 //WAS LOCKED
 void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
-    const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
-    const size_t dataSize = this->m_dataSizeInBytes;
+	const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 
-    this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
+	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
+
+	if (__builtin_expect(accessSize == 0, 0)) {
+		return;
+	}
+
+	const auto indexer       = this->GetIndexingParams();
+	const size_t dataSize    = indexer.dataSizeInBytes;
+	const size_t numElements = indexer.isPowerOfTwoSize
+		? ((static_cast<size_t>(accessSize) + dataSize - 1) >> indexer.dataSizeShift)
+		: ((static_cast<size_t>(accessSize) + dataSize - 1) / dataSize);
 
 	#if DISTANCE_BASED_FAULT_INJECTOR || !ENABLE_PASSIVE_INJECTION
-		auto resolveDirtyRange = [&]() {
-			const size_t lowest     = this->m_lowestInjectedElement;
-			const size_t highestEnd = this->m_highestInjectedElement;
-			if (lowest >= highestEnd) {
+		auto resolveDirtyRange = [&](const size_t firstElementIndex, const size_t lowest, const size_t highestEnd) {
+			const size_t loopStart = std::max(firstElementIndex, lowest);
+			const size_t loopEnd   = std::min(firstElementIndex + numElements, highestEnd);
+			if (loopStart >= loopEnd) {
 				return;
 			}
 
-			const auto indexer = this->GetIndexingParams();
-			const size_t firstElementIndex = indexer.GetIndex(initialAddress);
-			const size_t endElementIndex   = indexer.GetIndex(initialAddress+accessSize);
-
-			const size_t loopStart = std::max(firstElementIndex, lowest);
-			const size_t loopEnd   = std::min(endElementIndex, highestEnd);
-
-			if (loopStart < loopEnd) {
-				auto* const records    = this->m_records.get();
+			auto* const records = this->m_records.get();
+			if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
+				size_t idx = loopStart;
+				for (; idx + 8 <= loopEnd; idx += 8) {
+					uint64_t word;
+					std::memcpy(&word, &records[idx], sizeof(word));
+					if (__builtin_expect(word != 0, 0)) {
+						for (size_t k = 0; k < 8; ++k) {
+							if (records[idx + k].errorStatus != ErrorStatus::None) {
+								this->ProcessReadMemoryElement(
+									records, idx + k,
+									initialAddress + (idx + k - firstElementIndex) * dataSize);
+							}
+						}
+					}
+				}
+				for (; idx < loopEnd; ++idx) {
+					if (__builtin_expect(records[idx].errorStatus != ErrorStatus::None, 0)) {
+						this->ProcessReadMemoryElement(
+							records, idx,
+							initialAddress + (idx - firstElementIndex) * dataSize);
+					}
+				}
+			} else {
 				ADDRINT currentAddress = initialAddress + (loopStart - firstElementIndex) * dataSize;
 				for (size_t idx = loopStart; idx < loopEnd; ++idx, currentAddress += dataSize) {
-					this->ProcessReadMemoryElement(records, idx, currentAddress);
+					if (__builtin_expect(records[idx].errorStatus != ErrorStatus::None, 0)) {
+						this->ProcessReadMemoryElement(records, idx, currentAddress);
+					}
 				}
 			}
 		};
 	#endif
 
 	#if DISTANCE_BASED_FAULT_INJECTOR
-		resolveDirtyRange();
+		const size_t lowest     = this->m_lowestInjectedElement;
+		const size_t highestEnd = this->m_highestInjectedElement;
+		if (lowest < highestEnd) {
+			resolveDirtyRange(indexer.GetIndex(initialAddress), lowest, highestEnd);
+		}
 
 		if (shouldInject) {
 			this->m_faultInjector.InjectFault(
@@ -610,7 +640,7 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 	#else
 		if (!shouldInject) {
 			#if ENABLE_PASSIVE_INJECTION
-				const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
+				const size_t firstElementIndex = indexer.GetIndex(initialAddress);
 				auto* const records            = this->m_records.get();
 				ADDRINT currentAddress         = initialAddress;
 				const ADDRINT finalAddress     = initialAddress + accessSize;
@@ -619,22 +649,24 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 					this->ProcessReadMemoryElement(records, idx, currentAddress);
 				}
 			#else
-				resolveDirtyRange();
+				const size_t lowest     = this->m_lowestInjectedElement;
+				const size_t highestEnd = this->m_highestInjectedElement;
+				if (lowest < highestEnd) {
+					resolveDirtyRange(indexer.GetIndex(initialAddress), lowest, highestEnd);
+				}
 			#endif
 			return;
 		}
 
-		// Hoist readBer, hasLSBDropping, and errorCountsByBit once outside the SIMD loop
 		auto injectLoop = [&](const auto readBer
 							#if LSB_DROPPING
 								, const bool hasLSBDropping
 							#endif
 							IF_COMMA_LOGGING_FAULTS(auto&& errorCountsByBit))
 		{
-			const ADDRINT finalAddress = initialAddress + accessSize;
-
 			#if ENABLE_PASSIVE_INJECTION
-				const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
+				const ADDRINT finalAddress     = initialAddress + accessSize;
+				const size_t firstElementIndex = indexer.GetIndex(initialAddress);
 				auto* const records            = this->m_records.get();
 				ADDRINT currentAddress         = initialAddress;
 
@@ -652,33 +684,64 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 						IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
 				}
 			#else
+				bool canUseBatch = true;
+				#if LSB_DROPPING
+					if (hasLSBDropping) {
+						canUseBatch = false;
+					}
+				#endif
+
 				const size_t lowest     = this->m_lowestInjectedElement;
 				const size_t highestEnd = this->m_highestInjectedElement;
 
 				if (lowest < highestEnd) {
-					const size_t firstElementIndex = this->GetIndexFromAddress(initialAddress);
-					const size_t dirtySpan         = highestEnd - lowest;
-					auto* const records            = this->m_records.get();
-					ADDRINT currentAddress         = initialAddress;
+					const size_t firstElementIndex = indexer.GetIndex(initialAddress);
+					const bool overlapsDirty =
+						(firstElementIndex < highestEnd) &&
+						((firstElementIndex + numElements) > lowest);
 
-					for (size_t idx = firstElementIndex; currentAddress < finalAddress; ++idx, currentAddress += dataSize) {
-						#if LSB_DROPPING
-							uint8_t statusAfter = ErrorStatus::None;
-						#endif
-						if ((idx - lowest) < dirtySpan) {
-							#if LSB_DROPPING
-								statusAfter =
-							#endif
-								this->ProcessReadMemoryElement(records, idx, currentAddress);
+					if (overlapsDirty) {
+						if (__builtin_expect(!this->m_hasDirtyWrites && canUseBatch, 1)) {
+							resolveDirtyRange(firstElementIndex, lowest, highestEnd);
+						} else {
+							// Exact interleaved path when write faults or LSB dropping are active
+							const ADDRINT finalAddress = initialAddress + accessSize;
+							const size_t dirtySpan     = highestEnd - lowest;
+							auto* const records        = this->m_records.get();
+							ADDRINT currentAddress     = initialAddress;
+
+							for (size_t idx = firstElementIndex; currentAddress < finalAddress; ++idx, currentAddress += dataSize) {
+								#if LSB_DROPPING
+									uint8_t statusAfter = ErrorStatus::None;
+								#endif
+								if ((idx - lowest) < dirtySpan) {
+									#if LSB_DROPPING
+										statusAfter =
+									#endif
+										this->ProcessReadMemoryElement(records, idx, currentAddress);
+								}
+								this->InjectReadMemoryElement(
+									currentAddress, readBer
+									#if LSB_DROPPING
+										, statusAfter, hasLSBDropping
+									#endif
+									IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+							}
+							return;
 						}
-						this->InjectReadMemoryElement(
-							currentAddress, readBer
-							#if LSB_DROPPING
-								, statusAfter, hasLSBDropping
-							#endif
-							IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
 					}
+				}
+
+				if (__builtin_expect(canUseBatch, 1)) {
+					this->m_faultInjector.InjectFaultBatch(
+						reinterpret_cast<uint8_t*>(initialAddress),
+						numElements,
+						dataSize,
+						readBer,
+						this
+						IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
 				} else {
+					const ADDRINT finalAddress = initialAddress + accessSize;
 					for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += dataSize) {
 						this->InjectReadMemoryElement(
 							currentAddress, readBer
