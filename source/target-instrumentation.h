@@ -218,6 +218,7 @@ namespace TargetInstrumentation {
     namespace FastReadSkip {
 
         static constexpr size_t kFastReadSlots = 2; // Try 2 first; drop to 1 if Pin still won't inline
+        static constexpr uint64_t kPreciseRefillWatermark = 64; // max SIMD access width in bytes //TODO: recheck this!!!!
 
         struct HotSlot {
             ADDRINT  base   = 0;
@@ -291,9 +292,9 @@ namespace TargetInstrumentation {
         }
 
         // unconditional disarm, use before retiring/destroying a specific buffer
-        inline void SyncAndDisarmBuffer(const BufferInterface* const buf) {
+        inline void SyncAndDisarmBuffer(const BufferInterface* const target) {
             for (size_t i = 0; i < kFastReadSlots; ++i) {
-                if (g_meta[i].buffer == buf) {
+                if (g_meta[i].buffer == target) {
                     SyncAndDisarmSlot(i);
                 }
             }
@@ -303,12 +304,12 @@ namespace TargetInstrumentation {
         // - Always flushes & disarms approximate buffers (exact RNG / dirty state)
         // - Leaves PreciseBuffer armed across scalar/write hits unless its 1 GiB budget is nearly spent
         inline void SyncAndDisarmForAccess(const BufferInterface* const buf) {
-            constexpr uint64_t kPreciseRefillWatermark = 64; // max SIMD access width in bytes
             for (size_t i = 0; i < kFastReadSlots; ++i) {
                 if (g_meta[i].buffer == buf) {
                     if (!g_meta[i].isPrecise || g_hot[i].budget < kPreciseRefillWatermark) {
                         SyncAndDisarmSlot(i);
                     }
+                    return;
                 }
             }
         }

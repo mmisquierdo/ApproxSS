@@ -212,8 +212,16 @@ void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
 			#if ENABLE_READ_THEN_STATS
 				++g_readStats.tryArmDirty;
 			#endif
-			return; // Dirty buffer: let Then handle resolveDirtyRange
+			return;
 		}
+		this->TryArmFastReadSkipForRange(isThreadInjectionEnabled, this->initial(), 0);
+	}
+
+	void ApproximateBufferArrayRecord::TryArmFastReadSkipForRange(
+		const bool isThreadInjectionEnabled,
+		const ADDRINT accessStart,
+		const uint32_t accessSize)
+	{
 		if (!this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled)) {
 			return;
 		}
@@ -228,15 +236,70 @@ void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
 			return;
 		}
 
+		const ADDRINT bufBase = this->initial();
+		const ADDRINT bufEnd  = this->final();
+
+		ADDRINT armBase = bufBase;
+		ADDRINT armEnd  = bufEnd;
+
+		const size_t lowest     = this->m_lowestInjectedElement;
+		const size_t highestEnd = this->m_highestInjectedElement;
+
+		if (lowest < highestEnd) {
+			// Assumes indexer.GetIndex(addr) is (addr - this->initial()) >> indexer.dataSizeShift
+			const ADDRINT dirtyStart = bufBase + (static_cast<ADDRINT>(lowest)     << indexer.dataSizeShift);
+			const ADDRINT dirtyEnd   = bufBase + (static_cast<ADDRINT>(highestEnd) << indexer.dataSizeShift);
+
+			const ADDRINT clampedDirtyStart = (dirtyStart < bufEnd) ? dirtyStart : bufEnd;
+			const ADDRINT clampedDirtyEnd   = (dirtyEnd   < bufEnd) ? dirtyEnd   : bufEnd;
+			const ADDRINT accessEnd         = accessStart + accessSize;
+
+			if (accessStart >= clampedDirtyEnd) {
+				// Strictly in the clean tail [clampedDirtyEnd, bufEnd)
+				armBase = clampedDirtyEnd;
+				armEnd  = bufEnd;
+			} else if (accessEnd <= clampedDirtyStart) {
+				// Strictly in the clean head [bufBase, clampedDirtyStart)
+				armBase = bufBase;
+				#if CAUTIOUS_RANGE_CHECK
+					armEnd = clampedDirtyStart;
+				#else
+					// Without upper-bound check in CheckOrFastSkipReadSIMD, trim by
+					// (max SIMD access size - 1) so no fast-skipped load overhangs dirtyStart.
+					constexpr ADDRINT kMaxSimdAccessBytes = 64;
+					if (clampedDirtyStart > bufBase + (kMaxSimdAccessBytes - 1)) {
+						armEnd = clampedDirtyStart - (kMaxSimdAccessBytes - 1);
+					} else {
+						armEnd = bufBase;
+					}
+				#endif
+			} else if (accessEnd >= clampedDirtyEnd && clampedDirtyEnd < bufEnd) {
+				// Current read just injected at the top edge of the dirty span while scanning forward:
+				// proactively arm the clean tail ahead of it.
+				armBase = clampedDirtyEnd;
+				armEnd  = bufEnd;
+			} else {
+				#if ENABLE_READ_THEN_STATS
+					++g_readStats.tryArmDirty;
+				#endif
+				return;
+			}
+
+			if (armEnd <= armBase) {
+				#if ENABLE_READ_THEN_STATS
+					++g_readStats.tryArmDirty;
+				#endif
+				return;
+			}
+		}
+
 		const auto readBer = this->m_faultInjector.GetBer(ErrorCategory::Read);
 		const uint64_t elemsAvailable = this->m_faultInjector.GetFastReadSkipElements(readBer);
 		if (elemsAvailable > 0) {
 			#if ENABLE_READ_THEN_STATS
 				++g_readStats.tryArmArmed;
 			#endif
-			const ADDRINT bufBase = this->initial();
-			const ADDRINT bufSpan = this->final() - bufBase;
-			FastReadSkip::ArmSlot(this, bufBase, bufSpan, elemsAvailable, indexer.dataSizeShift);
+			FastReadSkip::ArmSlot(this, armBase, armEnd - armBase, elemsAvailable, indexer.dataSizeShift);
 		} else {
 			#if ENABLE_READ_THEN_STATS
 				++g_readStats.tryArmZeroBudget;
@@ -801,7 +864,7 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 						IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
 
 					#if ENABLE_FAST_READ_SKIP
-						this->TryArmFastReadSkip(isThreadInjectionEnabled);
+						this->TryArmFastReadSkipForRange(isThreadInjectionEnabled, initialAddress, accessSize);
 					#endif
 				} else {
 					const ADDRINT finalAddress = initialAddress + accessSize;

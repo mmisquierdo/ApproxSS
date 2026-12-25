@@ -199,6 +199,7 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 			}
 
 			void TryArmFastReadSkip(const bool isThreadInjectionEnabled) override final;
+    		void TryArmFastReadSkipForRange(const bool isThreadInjectionEnabled, const ADDRINT accessStart, const uint32_t accessSize);
 		#endif
 	};
 
