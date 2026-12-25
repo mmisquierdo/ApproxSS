@@ -1,4 +1,6 @@
 #include "precise-buffer.h"
+#include "target-instrumentation.h"
+
 
 PreciseBuffer::~PreciseBuffer() {
     TrackingBuffer::~TrackingBuffer();
@@ -59,10 +61,15 @@ void PreciseBuffer::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPERAND const * co
 }
 
 void PreciseBuffer::HandleMemoryReadSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
-	#if ENABLE_READ_THEN_STATS
-		++g_readStats.simdPrecise;
-	#endif
-	this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
+    #if ENABLE_READ_THEN_STATS
+        ++g_readStats.simdPrecise;
+    #endif
+    this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
+    #if ENABLE_FAST_READ_SKIP
+        if (!FastReadSkip::HasArmedSlot(this)) {
+            this->TryArmFastReadSkip(isThreadInjectionEnabled);
+        }
+    #endif
 }
 
 void PreciseBuffer::HandleMemoryReadSingleElementSafe(const ADDRINT accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
@@ -76,3 +83,14 @@ void PreciseBuffer::HandleMemoryReadSingleElementSafe(const ADDRINT accessedAddr
 void PreciseBuffer::HandleMemoryReadScattered(IMULTI_ELEMENT_OPERAND const * const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
 	this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, this->m_dataSizeInBytes * memOpInfo->NumOfElements());
 }
+
+#if ENABLE_FAST_READ_SKIP
+	void PreciseBuffer::TryArmFastReadSkip(const bool /*isThreadInjectionEnabled*/) {
+		const ADDRINT bufBase = this->initial(); //TODO: remove this unnecessary ...
+		const ADDRINT bufSpan = this->final() - bufBase;
+		if (bufSpan == 0) {
+			return;
+		}
+		FastReadSkip::ArmSlot(this, bufBase, bufSpan, 1ULL << 30, 0, /*isPrecise=*/true);
+	}
+#endif

@@ -5,6 +5,7 @@
 #include <string>
 #include <pin.H>
 #include <iostream>
+#include "compiling-options.h"
 
 // tried to split into .h and .cpp but lost 14% performance due to poor inlining
 

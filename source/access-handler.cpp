@@ -55,7 +55,7 @@ namespace AccessHandler {
             const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
 
             #if ENABLE_FAST_READ_SKIP
-                FastReadSkip::SyncAndDisarmBuffer(approxBuffer);
+                FastReadSkip::SyncAndDisarmForAccess(approxBuffer);
             #endif
 
             #if BUFFERS_LAYERED_COUNTER

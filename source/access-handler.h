@@ -27,12 +27,12 @@ namespace AccessHandler {
     }
 
     #if ENABLE_FAST_READ_SKIP
-        inline void CommitFastReadSkip(ApproximateBufferArrayRecord* const approxBuffer, const uint64_t consumedBytes, const uint64_t consumedElems) {
+        inline void CommitFastReadSkip(BufferInterface* const buffer, const uint64_t consumedBytes, const uint64_t consumedElems) {
             #if BUFFERS_LAYERED_COUNTER
                 g_buffersAccessCounter[AccessTypes::Read] += consumedBytes;
             #endif
 
-            approxBuffer->CommitFastReadSkip(consumedBytes, consumedElems);
+            buffer->CommitFastReadSkip(consumedBytes, consumedElems);
         }
     #endif
 }

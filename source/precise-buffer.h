@@ -39,6 +39,14 @@ class PreciseBuffer final : virtual public TrackingBuffer<true> {
 		//virtual void NextPeriod(const int64_t period);
 		//virtual void ReactivateBuffer(const int64_t creationPeriod);
 		//virtual bool RetireBuffer(const bool giveAwayRecords);
+
+		#if ENABLE_FAST_READ_SKIP
+			inline void CommitFastReadSkip(const uint64_t consumedBytes, const uint64_t /*consumedElems*/) override final {
+				this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(true), AccessTypes::Read, static_cast<size_t>(consumedBytes));
+			}
+
+			void TryArmFastReadSkip(const bool isThreadInjectionEnabled) override final;
+		#endif
 };
 
 #endif /* PRECISE_BUFFER_H */

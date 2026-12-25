@@ -29,8 +29,9 @@ public:
     virtual void WriteEnergyLogToFile(std::ofstream& outputLog, std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size>& totalTargetEnergy, const ConsumptionProfile& respectiveConsumptionProfile, const std::string& basePadding = "") const = 0;
 
     #if ENABLE_FAST_READ_SKIP
-        virtual void TryArmFastReadSkip(bool isThreadInjectionEnabled) {}
-     #endif
+        virtual void TryArmFastReadSkip(const bool /*isThreadInjectionEnabled*/) {}
+        virtual void CommitFastReadSkip(const uint64_t /*consumedBytes*/, const uint64_t /*consumedElems*/) {}
+    #endif
 };
 
 #endif /* BUFFER_INTERFACE_H */

@@ -193,8 +193,8 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 
 		
 		#if ENABLE_FAST_READ_SKIP
-			inline void CommitFastReadSkip(const uint64_t consumedBytes, const uint64_t consumedElems) {
-				this->m_periodLog.IncreaseAccess(true, AccessTypes::Read, static_cast<uint32_t>(consumedBytes));
+			inline void CommitFastReadSkip(const uint64_t consumedBytes, const uint64_t consumedElems) override final {
+				this->m_periodLog.IncreaseAccess(true IF_COMMA_PIN_LOCKED(true), AccessTypes::Read, static_cast<size_t>(consumedBytes));
 				this->m_faultInjector.ConsumeFastReadSkip(consumedElems);
 			}
 

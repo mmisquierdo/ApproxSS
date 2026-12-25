@@ -226,9 +226,10 @@ namespace TargetInstrumentation {
         };
 
         struct SlotMeta {
-            ApproximateBufferArrayRecord* buffer = nullptr;
-            uint64_t startBytes    = 0;
-            uint32_t dataSizeShift = 0;
+            BufferInterface* buffer = nullptr;
+            uint64_t startBytes     = 0;
+            uint32_t dataSizeShift  = 0;
+            bool     isPrecise      = false;
         };
 
         alignas(64) inline HotSlot g_hot[kFastReadSlots];
@@ -260,7 +261,7 @@ namespace TargetInstrumentation {
             return inTarget & (anyHit ^ 1);
         }
 
-        inline bool HasArmedSlot(ApproximateBufferArrayRecord* const owner) {
+        inline bool HasArmedSlot(const BufferInterface* const owner) {
             for (size_t i = 0; i < kFastReadSlots; ++i) {
                 if (g_meta[i].buffer == owner && g_hot[i].span != 0) {
                     return true;
@@ -270,7 +271,7 @@ namespace TargetInstrumentation {
         }
 
         inline void SyncAndDisarmSlot(const size_t idx) {
-            ApproximateBufferArrayRecord* const buf = g_meta[idx].buffer;
+            BufferInterface* const buf = g_meta[idx].buffer;
             if (buf == nullptr) {
                 return;
             }
@@ -278,19 +279,36 @@ namespace TargetInstrumentation {
             const uint64_t consumedBytes = g_meta[idx].startBytes - g_hot[idx].budget;
             const uint32_t shift         = g_meta[idx].dataSizeShift;
 
-            g_hot[idx].span    = 0;
-            g_hot[idx].budget  = 0;
-            g_meta[idx].buffer = nullptr;
+            // 1. Disarm first
+            g_hot[idx].span       = 0;
+            g_hot[idx].budget     = 0;
+            g_meta[idx].buffer    = nullptr;
+            g_meta[idx].isPrecise = false;
 
             if (consumedBytes > 0) {
                 AccessHandler::CommitFastReadSkip(buf, consumedBytes, consumedBytes >> shift);
             }
         }
 
+        // unconditional disarm, use before retiring/destroying a specific buffer
         inline void SyncAndDisarmBuffer(const BufferInterface* const buf) {
             for (size_t i = 0; i < kFastReadSlots; ++i) {
                 if (g_meta[i].buffer == buf) {
                     SyncAndDisarmSlot(i);
+                }
+            }
+        }
+
+        // Fast access-time sync (use in AccessHandler::CheckAndForward):
+        // - Always flushes & disarms approximate buffers (exact RNG / dirty state)
+        // - Leaves PreciseBuffer armed across scalar/write hits unless its 1 GiB budget is nearly spent
+        inline void SyncAndDisarmForAccess(const BufferInterface* const buf) {
+            constexpr uint64_t kPreciseRefillWatermark = 64; // max SIMD access width in bytes
+            for (size_t i = 0; i < kFastReadSlots; ++i) {
+                if (g_meta[i].buffer == buf) {
+                    if (!g_meta[i].isPrecise || g_hot[i].budget < kPreciseRefillWatermark) {
+                        SyncAndDisarmSlot(i);
+                    }
                 }
             }
         }
@@ -302,11 +320,12 @@ namespace TargetInstrumentation {
         }
 
         inline void ArmSlot(
-            ApproximateBufferArrayRecord* const buf,
+            BufferInterface* const buf,
             const ADDRINT  base,
             const ADDRINT  span,
             const uint64_t elementsAvailable,
-            const uint32_t dataSizeShift)
+            const uint32_t dataSizeShift,
+            const bool     isPrecise = false)
         {
             if (span == 0 || elementsAvailable == 0) {
                 return;
@@ -342,7 +361,7 @@ namespace TargetInstrumentation {
 
             SyncAndDisarmSlot(idx);
             g_hot[idx]  = { base, span, budgetBytes };
-            g_meta[idx] = { buf, budgetBytes, dataSizeShift };
+            g_meta[idx] = { buf, budgetBytes, dataSizeShift, isPrecise };
         }
 
     } // namespace FastReadSkip
