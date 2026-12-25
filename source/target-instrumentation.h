@@ -6,6 +6,8 @@
 #include "pintool-control.h"
 #include "access-handler.h"
 
+
+
 namespace TargetInstrumentation {
 	extern bool g_skipNonHeapChecks;
 	extern bool g_disableOverallMemCount;
@@ -16,13 +18,200 @@ namespace TargetInstrumentation {
 	VOID Routine(const RTN rtn, VOID* v);
 	VOID Trace(TRACE trace, VOID* v);
 
-    inline ADDRINT PIN_FAST_ANALYSIS_CALL IsInTargetRange(const ADDRINT ea IF_COMMA_CAUTIOUS_RANGE_CHECK(const UINT32 size)) {
-		#if !CAUTIOUS_RANGE_CHECK
-			return (ea - PintoolControl::g_targetBounds.minimum_address) < PintoolControl::g_targetBounds.span;
-		#else
-			return (ea < PintoolControl::g_targetBounds.maximum_address) & ((ea + size) > PintoolControl::g_targetBounds.minimum_address);
-		#endif
-	}
+    struct TargetRangeSlot {
+        ADDRINT base = 0;
+        #if CAUTIOUS_RANGE_CHECK
+            ADDRINT end  = 0;   // half-open [base, end); empty slot is {0, 0}
+        #else
+            ADDRINT span = 0;   // half-open [base, base + span); empty slot has span == 0
+        #endif
+    };
+
+    struct alignas(64) TargetBounds {
+        TargetRangeSlot slots[TARGET_RANGE_SLOTS]{};
+    };
+
+    inline TargetBounds g_targetBounds;
+
+    namespace detail {
+        #if CAUTIOUS_RANGE_CHECK
+            template <size_t... Is>
+            [[gnu::always_inline]] static inline ADDRINT IsInTargetRangeUnrolled(
+                const ADDRINT accessedAddress,
+                const ADDRINT accessEnd,
+                std::index_sequence<Is...>) noexcept
+            {
+                // Half-open overlap: [ea, accessEnd) intersects [base, end)
+                // iff (ea < end) && (base < accessEnd). Empty slot {0, 0} always yields 0.
+                return ((static_cast<ADDRINT>(accessedAddress < g_targetBounds.slots[Is].end) &
+                        static_cast<ADDRINT>(g_targetBounds.slots[Is].base < accessEnd)) | ...);
+            }
+        #else
+            template <size_t... Is>
+            [[gnu::always_inline]] static inline ADDRINT IsInTargetRangeUnrolled(
+                const ADDRINT accessedAddress,
+                std::index_sequence<Is...>) noexcept
+            {
+                return (static_cast<ADDRINT>(
+                    (accessedAddress - g_targetBounds.slots[Is].base) < g_targetBounds.slots[Is].span
+                ) | ...);
+            }
+        #endif
+
+        template <size_t... Is>
+        [[gnu::always_inline]] static inline ADDRINT CheckTargetRangeUnrolled(
+            const ADDRINT ea,
+            #if CAUTIOUS_RANGE_CHECK
+                const ADDRINT eaEnd,
+            #endif
+            std::index_sequence<Is...>) noexcept
+        {
+            #if !CAUTIOUS_RANGE_CHECK
+                return (static_cast<ADDRINT>(
+                    (ea - g_targetBounds.slots[Is].base) < g_targetBounds.slots[Is].span
+                ) | ...);
+            #else
+                return ((static_cast<ADDRINT>(ea < g_targetBounds.slots[Is].end) &
+                        static_cast<ADDRINT>(g_targetBounds.slots[Is].base < eaEnd)) | ...);
+            #endif
+        }
+    } // namespace detail
+
+    #if CAUTIOUS_RANGE_CHECK
+        ineline ADDRINT PIN_FAST_ANALYSIS_CALL IsInTargetRange(const ADDRINT accessedAddress, const UINT32 accessSize) {
+            const ADDRINT accessEnd = accessedAddress + static_cast<ADDRINT>(accessSize);
+            const ADDRINT overlaps  = detail::IsInTargetRangeUnrolled(
+                accessedAddress,
+                accessEnd,
+                std::make_index_sequence<TARGET_RANGE_SLOTS>{});
+            return overlaps & static_cast<ADDRINT>(accessSize != 0);
+        }
+    #else
+        inline ADDRINT PIN_FAST_ANALYSIS_CALL IsInTargetRange(const ADDRINT accessedAddress) {
+            return detail::IsInTargetRangeUnrolled(
+                accessedAddress,
+                std::make_index_sequence<TARGET_RANGE_SLOTS>{});
+        }
+    #endif
+
+    [[gnu::always_inline]] static inline ADDRINT CheckTargetRangeInline(
+        const ADDRINT ea
+        #if CAUTIOUS_RANGE_CHECK
+            , const UINT32 size
+        #endif
+    ) noexcept {
+        #if !CAUTIOUS_RANGE_CHECK
+            return detail::CheckTargetRangeUnrolled(
+                ea, std::make_index_sequence<TARGET_RANGE_SLOTS>{});
+        #else
+            const ADDRINT overlaps = detail::CheckTargetRangeUnrolled(
+                ea, ea + static_cast<ADDRINT>(size), std::make_index_sequence<TARGET_RANGE_SLOTS>{});
+            return overlaps & static_cast<ADDRINT>(size != 0);
+        #endif
+    }
+
+    static inline TargetRangeSlot MakeTargetSlot(const ADDRINT start, const ADDRINT end) noexcept {
+        if (end <= start) {
+            return TargetRangeSlot{ 0, 0 };
+        }
+        #if CAUTIOUS_RANGE_CHECK
+            return TargetRangeSlot{ start, end };
+        #else
+            return TargetRangeSlot{ start, end - start };
+        #endif
+    }
+
+    // Half-open [start, end): adapt field/getter names to your EntryRange definition
+    static inline void RangeToStartEnd(const EntryRange& r, ADDRINT& start, ADDRINT& end) noexcept {
+        start = r.Start();
+        end   = r.End();
+    }
+
+    inline void UpdateTargetBounds(const ThreadControl& mainThread) noexcept {
+        TargetBounds next{};
+
+        #if MULTIPLE_ACTIVE_BUFFERS
+            const auto& bufs = mainThread.m_activeBuffers;
+            const size_t n   = bufs.size();
+
+            #if VECTOR_LOOKUP
+                if (__builtin_expect(n <= TARGET_RANGE_SLOTS, 1)) {
+                    size_t out = 0;
+                    for (size_t i = 0; i < n; ++i) {
+                        ADDRINT b, e;
+                        RangeToStartEnd(bufs[i].range, b, e);
+                        if (e > b) {
+                            next.slots[out++] = MakeTargetSlot(b, e);
+                        }
+                    }
+                    g_targetBounds = next;
+                    return;
+                }
+
+                ADDRINT minBase = ~static_cast<ADDRINT>(0);
+                ADDRINT maxEnd  = 0;
+                for (const ActiveBufferEntry& entry : bufs) {
+                    ADDRINT b, e;
+                    RangeToStartEnd(entry.range, b, e);
+                    if (e <= b) {
+                        continue;
+                    }
+                    if (b < minBase) {
+                        minBase = b;
+                    }
+                    if (e > maxEnd) {
+                        maxEnd = e;
+                    }
+                }
+                if (minBase < maxEnd) {
+                    next.slots[0] = MakeTargetSlot(minBase, maxEnd);
+                }
+            #else
+                if (__builtin_expect(n <= TARGET_RANGE_SLOTS, 1)) {
+                    size_t out = 0;
+                    for (const auto& kv : bufs) {
+                        const ADDRINT b = kv.second->GetInitialAddress();
+                        const ADDRINT e = b + kv.second->GetSizeInBytes();
+                        if (e > b) {
+                            next.slots[out++] = MakeTargetSlot(b, e);
+                        }
+                    }
+                    g_targetBounds = next;
+                    return;
+                }
+
+                ADDRINT minBase = ~static_cast<ADDRINT>(0);
+                ADDRINT maxEnd  = 0;
+                for (const auto& kv : bufs) {
+                    const ADDRINT b = kv.second->GetInitialAddress();
+                    const ADDRINT e = b + kv.second->GetSizeInBytes();
+                    if (e <= b) {
+                        continue;
+                    }
+                    if (b < minBase) {
+                        minBase = b;
+                    }
+                    if (e > maxEnd) {
+                        maxEnd = e;
+                    }
+                }
+                if (minBase < maxEnd) {
+                    next.slots[0] = MakeTargetSlot(minBase, maxEnd);
+                }
+            #endif
+        #else
+            BufferInterface* const b = mainThread.m_activeBuffer;
+            if (b != nullptr) {
+                const ADDRINT start = b->GetInitialAddress();
+                const ADDRINT end   = start + b->GetSizeInBytes();
+                if (end > start) {
+                    next.slots[0] = MakeTargetSlot(start, end);
+                }
+            }
+        #endif
+
+        g_targetBounds = next;
+    }
 }
 
 #if ENABLE_FAST_READ_SKIP
@@ -69,6 +258,15 @@ namespace TargetInstrumentation {
             const ADDRINT inTarget = (TargetInstrumentation::IsInTargetRange(ea IF_COMMA_CAUTIOUS_RANGE_CHECK(AccessSize)) != 0);
 
             return inTarget & (anyHit ^ 1);
+        }
+
+        inline bool HasArmedSlot(ApproximateBufferArrayRecord* const owner) {
+            for (size_t i = 0; i < kFastReadSlots; ++i) {
+                if (g_meta[i].buffer == owner && g_hot[i].span != 0) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         inline void SyncAndDisarmSlot(const size_t idx) {

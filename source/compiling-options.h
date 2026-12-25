@@ -65,9 +65,16 @@ constexpr size_t BYTE_SIZE = 8;
 	#define CAUTIOUS_LASTACCESSPERIOD_TAKEOVER false
 #endif
 
+// false: fast check (start address in [base, end))
+// true: cautious check (access interval [ea, ea + size) overlaps [base, end))
 #ifndef CAUTIOUS_RANGE_CHECK
 	#define CAUTIOUS_RANGE_CHECK false
 #endif
+
+#ifndef TARGET_RANGE_SLOTS
+	#define TARGET_RANGE_SLOTS 2
+#endif
+static_assert(TARGET_RANGE_SLOTS >= 1, "TARGET_RANGE_SLOTS must be at least 1");
 
 #ifndef VECTOR_LOOKUP
 	#define VECTOR_LOOKUP true

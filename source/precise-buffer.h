@@ -5,6 +5,7 @@
 #include "period-log.h"
 #include "injector-configuration.h"
 #include "tracking-buffer.h"
+#include "read-then-stats.h"
 
 class PreciseBuffer final : virtual public TrackingBuffer<true> {
 	protected:

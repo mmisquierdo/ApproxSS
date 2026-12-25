@@ -263,6 +263,90 @@ namespace PintoolOutput {
 		}
 
 		PintoolOutput::DeleteDataEstructures();
+
+		#if ENABLE_READ_THEN_STATS
+			auto pct = [](uint64_t num, uint64_t den) -> double {
+				return den ? (100.0 * static_cast<double>(num) / static_cast<double>(den)) : 0.0;
+			};
+
+			const uint64_t totalThen     = g_readStats.simdCalls + g_readStats.scalarCalls;
+			const uint64_t totalNullptr  = g_readStats.simdNullptr + g_readStats.scalarNullptr;
+			const uint64_t simdValid     = g_readStats.simdCalls - g_readStats.simdNullptr;
+			const uint64_t scalarValid   = g_readStats.scalarCalls - g_readStats.scalarNullptr;
+			const uint64_t tryArmTotal   = g_readStats.tryArmDirty + g_readStats.tryArmZeroBudget + g_readStats.tryArmArmed;
+
+			const uint64_t simdAccounted =
+				g_readStats.simdPrecise +
+				g_readStats.simdNotInjecting +
+				g_readStats.simdDirtyOverlap +
+				g_readStats.simdDirtyNoOverlap +
+				g_readStats.simdClean;
+			const uint64_t simdOther = (simdValid >= simdAccounted) ? (simdValid - simdAccounted) : 0;
+			const uint64_t scalarNonPrecise = (scalarValid >= g_readStats.scalarPrecise) ? (scalarValid - g_readStats.scalarPrecise) : 0;
+
+			std::printf(
+				"\n=== Read Then-Bridge Stats ===\n"
+				"Total Read Then calls : %llu (SIMD: %llu [%.1f%%], Scalar: %llu [%.1f%%])\n"
+				"  nullptr misses      : %llu [%.1f%% of total] (SIMD: %llu, Scalar: %llu)\n"
+				"    by active [0/1/2/3+]: %llu / %llu / %llu / %llu\n"
+				"  SIMD valid hits     : %llu\n"
+				"    by active [0/1/2/3+]: %llu / %llu / %llu / %llu\n"
+				"    precise buffer    : %llu [%.1f%% of SIMD valid]\n"
+				"    not injecting     : %llu [%.1f%% of SIMD valid]\n"
+				"    dirty (overlap)   : %llu [%.1f%% of SIMD valid]\n"
+				"    dirty (no overlap): %llu [%.1f%% of SIMD valid]\n"
+				"    clean             : %llu [%.1f%% of SIMD valid]\n"
+				"    other/unaccounted : %llu [%.1f%% of SIMD valid]\n"
+				"  Scalar valid hits   : %llu\n"
+				"    by active [0/1/2/3+]: %llu / %llu / %llu / %llu\n"
+				"    precise buffer    : %llu [%.1f%% of Scalar valid]\n"
+				"    approx / other    : %llu [%.1f%% of Scalar valid]\n"
+				"TryArmFastReadSkip    : %llu\n"
+				"  armed               : %llu [%.1f%%]\n"
+				"  skipped (dirty)     : %llu [%.1f%%]\n"
+				"  skipped (0 budget)  : %llu [%.1f%%]\n"
+				"add_approx calls      : %llu (max active: %zu)\n"
+				"  active after add [0/1/2/3+]: %llu / %llu / %llu / %llu\n"
+				"==============================\n",
+				(unsigned long long)totalThen,
+				(unsigned long long)g_readStats.simdCalls,        pct(g_readStats.simdCalls, totalThen),
+				(unsigned long long)g_readStats.scalarCalls,      pct(g_readStats.scalarCalls, totalThen),
+				(unsigned long long)totalNullptr,                 pct(totalNullptr, totalThen),
+				(unsigned long long)g_readStats.simdNullptr,
+				(unsigned long long)g_readStats.scalarNullptr,
+				(unsigned long long)g_readStats.nullptrByActive[0],
+				(unsigned long long)g_readStats.nullptrByActive[1],
+				(unsigned long long)g_readStats.nullptrByActive[2],
+				(unsigned long long)g_readStats.nullptrByActive[3],
+				(unsigned long long)simdValid,
+				(unsigned long long)g_readStats.simdHitByActive[0],
+				(unsigned long long)g_readStats.simdHitByActive[1],
+				(unsigned long long)g_readStats.simdHitByActive[2],
+				(unsigned long long)g_readStats.simdHitByActive[3],
+				(unsigned long long)g_readStats.simdPrecise,        pct(g_readStats.simdPrecise, simdValid),
+				(unsigned long long)g_readStats.simdNotInjecting,   pct(g_readStats.simdNotInjecting, simdValid),
+				(unsigned long long)g_readStats.simdDirtyOverlap,   pct(g_readStats.simdDirtyOverlap, simdValid),
+				(unsigned long long)g_readStats.simdDirtyNoOverlap, pct(g_readStats.simdDirtyNoOverlap, simdValid),
+				(unsigned long long)g_readStats.simdClean,          pct(g_readStats.simdClean, simdValid),
+				(unsigned long long)simdOther,                      pct(simdOther, simdValid),
+				(unsigned long long)scalarValid,
+				(unsigned long long)g_readStats.scalarHitByActive[0],
+				(unsigned long long)g_readStats.scalarHitByActive[1],
+				(unsigned long long)g_readStats.scalarHitByActive[2],
+				(unsigned long long)g_readStats.scalarHitByActive[3],
+				(unsigned long long)g_readStats.scalarPrecise,      pct(g_readStats.scalarPrecise, scalarValid),
+				(unsigned long long)scalarNonPrecise,               pct(scalarNonPrecise, scalarValid),
+				(unsigned long long)tryArmTotal,
+				(unsigned long long)g_readStats.tryArmArmed,        pct(g_readStats.tryArmArmed, tryArmTotal),
+				(unsigned long long)g_readStats.tryArmDirty,        pct(g_readStats.tryArmDirty, tryArmTotal),
+				(unsigned long long)g_readStats.tryArmZeroBudget,   pct(g_readStats.tryArmZeroBudget, tryArmTotal),
+				(unsigned long long)g_readStats.addApproxCalls,
+				g_readStats.maxActiveBuffers,
+				(unsigned long long)g_readStats.addByActive[0],
+				(unsigned long long)g_readStats.addByActive[1],
+				(unsigned long long)g_readStats.addByActive[2],
+				(unsigned long long)g_readStats.addByActive[3]);
+		#endif
 	}
 }
 

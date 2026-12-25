@@ -10,89 +10,6 @@ namespace PintoolControl {
         static PIN_LOCK tcMap_lock;
     #endif
 
-    TargetBounds g_targetBounds;
-
-    #if MULTIPLE_ACTIVE_BUFFERS
-        #if VECTOR_LOOKUP
-            VOID SyncBounds() {
-                ADDRINT minAddress;
-                ADDRINT maxAddress;
-
-                #if MULTIPLE_ACTIVE_BUFFERS
-                    const ActiveBuffers& buffers = g_mainThreadControl.m_activeBuffers;
-                    if (buffers.empty()) {
-                        #if !CAUTIOUS_RANGE_CHECK
-                            g_targetBounds.span = 0; // (ea - g_minimum_address) < 0 is always false for unsigned ADDRINT
-                        #else
-                            g_targetBounds.minimum_address = UINTPTR_MAX;
-                            g_targetBounds.maximum_address = 0;
-                        #endif
-                        return;
-                    }
-
-                    minAddress = buffers[0].range.Start();
-                    maxAddress = buffers[0].range.End();
-
-                    for (size_t i = 1; i < buffers.size(); ++i) {
-                        const EntryRange& r = buffers[i].range;
-                        if (r.Start() < minAddress) minAddress = r.Start();
-                        if (r.End() > maxAddress)   maxAddress = r.End();
-                    }
-                #else
-                    if (!g_mainThreadControl.m_activeBuffer) {
-                        #if !CAUTIOUS_RANGE_CHECK
-                            g_targetBounds.span = 0;
-                        #else
-                            g_targetBounds.minimum_address = UINTPTR_MAX;
-                            g_targetBounds.maximum_address = 0;
-                        #endif
-                        return;
-                    }
-
-                    const BufferInterface& r = *(g_mainThreadControl.m_activeBuffer);
-                    minAddress = r.initial();
-                    maxAddress = r.final();
-                #endif
-
-                g_targetBounds.minimum_address = minAddress;
-                #if !CAUTIOUS_RANGE_CHECK
-                    g_targetBounds.span = maxAddress - minAddress;
-                #else
-                    g_targetBounds.maximum_address = maxAddress;
-                #endif
-            }
-        #else
-            VOID SyncBounds() { //TODO: make thread-safe?
-                #if MULTIPLE_ACTIVE_BUFFERS
-                    if (g_mainThreadControl.m_activeBuffers.empty()) {
-                        g_targetBounds.span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
-                        return;
-                    }
-                #else
-                    if (!g_mainThreadControl.m_activeBuffer) {
-                        g_targetBounds.span = 0; // (ea - g_min_addr) < 0 is always false for unsigned ADDRINT
-                        return;
-                    }
-                #endif
-
-                #if MULTIPLE_ACTIVE_BUFFERS
-                    g_targetBounds.minimum_address = g_mainThreadControl.m_activeBuffers.cbegin()->first.initial();
-                    const ADDRINT finalAddress = g_mainThreadControl.m_activeBuffers.rbegin()->first.final(); //rbegin is the lastElement
-                #else
-                    const BufferInterface& r = *(g_mainThreadControl.m_activeBuffer);
-                    g_targetBounds.minimum_address = r.initial();
-                    const ADDRINT finalAddress = r.final();
-                #endif
-                
-                #if !CAUTIOUS_RANGE_CHECK
-                    g_span = finalAddress - g_targetBounds.minimum_address;
-                #else
-                    g_targetBounds.maximum_address = finalAddress;
-                #endif
-            }
-        #endif
-    #endif
-
     #if ENABLE_FAST_READ_SKIP
         inline void ReArmActiveBuffers(const ThreadControl& mainThread) {
             const bool injEnabled = mainThread.isThreadInjectionEnabled();
@@ -451,8 +368,16 @@ namespace PintoolControl {
         #endif
 
         if (boundsChanged) {
-            PintoolControl::SyncBounds();
+            TargetInstrumentation::UpdateTargetBounds(mainThread);
         }
+
+        #if ENABLE_READ_THEN_STATS
+            ++g_readStats.addApproxCalls;
+            ++g_readStats.addByActive[ActiveBucket(PintoolControl::g_mainThreadControl.m_activeBuffers.size())];
+            if (PintoolControl::g_mainThreadControl.m_activeBuffers.size() > g_readStats.maxActiveBuffers) {
+                g_readStats.maxActiveBuffers = PintoolControl::g_mainThreadControl.m_activeBuffers.size();
+            }
+        #endif
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
 
@@ -495,7 +420,7 @@ namespace PintoolControl {
         #endif
 
         if (boundsChanged) {
-            PintoolControl::SyncBounds();
+            TargetInstrumentation::UpdateTargetBounds(mainThread);
         }
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)

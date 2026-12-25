@@ -59,10 +59,17 @@ void PreciseBuffer::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPERAND const * co
 }
 
 void PreciseBuffer::HandleMemoryReadSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+	#if ENABLE_READ_THEN_STATS
+		++g_readStats.simdPrecise;
+	#endif
 	this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
 }
 
 void PreciseBuffer::HandleMemoryReadSingleElementSafe(const ADDRINT accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+	#if ENABLE_READ_THEN_STATS
+		++g_readStats.scalarPrecise;
+	#endif
+	
 	this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
 }
 

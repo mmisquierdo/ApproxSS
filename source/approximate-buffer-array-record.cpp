@@ -209,6 +209,9 @@ void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
 #if ENABLE_FAST_READ_SKIP
 	void ApproximateBufferArrayRecord::TryArmFastReadSkip(const bool isThreadInjectionEnabled) {
 		if (this->m_lowestInjectedElement < this->m_highestInjectedElement) {
+			#if ENABLE_READ_THEN_STATS
+				++g_readStats.tryArmDirty;
+			#endif
 			return; // Dirty buffer: let Then handle resolveDirtyRange
 		}
 		if (!this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled)) {
@@ -228,9 +231,16 @@ void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
 		const auto readBer = this->m_faultInjector.GetBer(ErrorCategory::Read);
 		const uint64_t elemsAvailable = this->m_faultInjector.GetFastReadSkipElements(readBer);
 		if (elemsAvailable > 0) {
-			const ADDRINT bufBase = this->initial(); 
+			#if ENABLE_READ_THEN_STATS
+				++g_readStats.tryArmArmed;
+			#endif
+			const ADDRINT bufBase = this->initial();
 			const ADDRINT bufSpan = this->final() - bufBase;
 			FastReadSkip::ArmSlot(this, bufBase, bufSpan, elemsAvailable, indexer.dataSizeShift);
+		} else {
+			#if ENABLE_READ_THEN_STATS
+				++g_readStats.tryArmZeroBudget;
+			#endif
 		}
 	}
 #endif
@@ -610,6 +620,24 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 	const size_t numElements = indexer.isPowerOfTwoSize
 		? ((static_cast<size_t>(accessSize) + dataSize - 1) >> indexer.dataSizeShift)
 		: ((static_cast<size_t>(accessSize) + dataSize - 1) / dataSize);
+
+	#if ENABLE_READ_THEN_STATS
+		if (!shouldInject) {
+			++g_readStats.simdNotInjecting;
+		} else if (this->m_lowestInjectedElement < this->m_highestInjectedElement) {
+			const size_t firstIdx = indexer.GetIndex(initialAddress);
+			const bool overlaps =
+				(firstIdx < this->m_highestInjectedElement) &&
+				((firstIdx + numElements) > this->m_lowestInjectedElement);
+			if (overlaps) {
+				++g_readStats.simdDirtyOverlap;
+			} else {
+				++g_readStats.simdDirtyNoOverlap;
+			}
+		} else {
+			++g_readStats.simdClean;
+		}
+	#endif
 
 	#if DISTANCE_BASED_FAULT_INJECTOR || !ENABLE_PASSIVE_INJECTION
 		auto resolveDirtyRange = [&](const size_t firstElementIndex, const size_t lowest, const size_t highestEnd) {

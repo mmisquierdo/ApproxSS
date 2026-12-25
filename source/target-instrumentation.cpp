@@ -26,12 +26,11 @@ namespace TargetInstrumentation {
         };
 
         static ADDRINT PIN_FAST_ANALYSIS_CALL GetTargetVersion() {
-        #if !CAUTIOUS_RANGE_CHECK
-            return (PintoolControl::g_targetBounds.span == 0) ? VERSION_INACTIVE : VERSION_ACTIVE;
-        #else
-            return (PintoolControl::g_targetBounds.minimum_address >= PintoolControl::g_targetBounds.maximum_address)
-                ? VERSION_INACTIVE : VERSION_ACTIVE;
-        #endif
+            #if !CAUTIOUS_RANGE_CHECK
+                return (g_targetBounds.slots[0].span == 0) ? VERSION_INACTIVE : VERSION_ACTIVE;
+            #else
+                return (g_targetBounds.slots[0].end == 0) ? VERSION_INACTIVE : VERSION_ACTIVE;
+            #endif
         }
     #endif
 
@@ -222,27 +221,31 @@ namespace TargetInstrumentation {
 	}
 
 	// Fallback only for predicated / variable-size instructions
-	static ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountReadPred(IF_PIN_LOCKED_COMMA(const THREADID tid) const ADDRINT ea, const UINT32 size, const BOOL executing) {
-		const UINT32 mask = -static_cast<UINT32>(executing != 0);
-		AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) (size & mask));
+    static ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountReadPred(IF_PIN_LOCKED_COMMA(const THREADID tid) const ADDRINT ea, const UINT32 size, const BOOL executing) {
+        const ADDRINT isExec = static_cast<ADDRINT>(executing != 0);
+        const UINT32 mask    = -static_cast<UINT32>(isExec);
+        const UINT32 effSize = size & mask;
+        AccessHandler::AddTotalReadBytes(IF_PIN_LOCKED_COMMA(tid) effSize);
 
-		#if !CAUTIOUS_RANGE_CHECK
-			return (ea - PintoolControl::g_targetBounds.minimum_address) < PintoolControl::g_targetBounds.span;
-		#else
-			return (ea < PintoolControl::g_targetBounds.maximum_address) & ((ea + size) > PintoolControl::g_targetBounds.minimum_address);
-		#endif
-	}
+        #if !CAUTIOUS_RANGE_CHECK
+            return CheckTargetRangeInline(ea) & isExec;
+        #else
+            return CheckTargetRangeInline(ea, effSize);
+        #endif
+    }
 
-	static ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountWritePred(IF_PIN_LOCKED_COMMA(const THREADID tid) const ADDRINT ea, const UINT32 size, const BOOL executing) {
-		const UINT32 mask = -static_cast<UINT32>(executing != 0);
-		AccessHandler::AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(tid) (size & mask));
+    static ADDRINT PIN_FAST_ANALYSIS_CALL CheckAndCountWritePred(IF_PIN_LOCKED_COMMA(const THREADID tid) const ADDRINT ea, const UINT32 size, const BOOL executing) {
+        const ADDRINT isExec = static_cast<ADDRINT>(executing != 0);
+        const UINT32 mask    = -static_cast<UINT32>(isExec);
+        const UINT32 effSize = size & mask;
+        AccessHandler::AddTotalWriteBytes(IF_PIN_LOCKED_COMMA(tid) effSize);
 
-		#if !CAUTIOUS_RANGE_CHECK
-			return (ea - PintoolControl::g_targetBounds.minimum_address) < PintoolControl::g_targetBounds.span;
-		#else
-			return (ea < PintoolControl::g_targetBounds.maximum_address) & ((ea + size) > PintoolControl::g_targetBounds.minimum_address);
-		#endif
-	}
+        #if !CAUTIOUS_RANGE_CHECK
+            return CheckTargetRangeInline(ea) & isExec;
+        #else
+            return CheckTargetRangeInline(ea, effSize);
+        #endif
+    }
 
     VOID Trace(TRACE trace, VOID* v) {
 		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()

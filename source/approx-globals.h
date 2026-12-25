@@ -16,6 +16,7 @@
 #include "approximate-buffer-map-record.h"
 #include "approximate-buffer-array-record.h"
 #include "layered-access.h"
+#include "read-then-stats.h"
 
 #if LONG_TERM_BUFFER
     typedef ApproximateBufferArrayRecord ChosenTermApproximateBuffer;

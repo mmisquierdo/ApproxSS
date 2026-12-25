@@ -13,19 +13,6 @@ namespace PintoolControl {
         extern ThreadControlMap threadControlMap;  
     #endif
 
-    struct alignas(64) TargetBounds {
-        ADDRINT minimum_address = UINTPTR_MAX;
-        #if !CAUTIOUS_RANGE_CHECK
-            ADDRINT span = 0;
-        #else
-            ADDRINT maximum_address = 0;
-        #endif
-    };
-
-    extern TargetBounds g_targetBounds;
-        
-    VOID SyncBounds();
-
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId));
     VOID disable_global_injection(IF_PIN_LOCKED(const THREADID threadId));
     VOID disable_access_instrumentation();
