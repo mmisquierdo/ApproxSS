@@ -6,6 +6,7 @@
 #include <stdlib.h> 
 #include <fstream>
 #include <array>
+#include <string_view>
 
 #include "compiling-options.h"
 #include "injector-configuration.h"
@@ -48,7 +49,7 @@ void AddEnergyConsumption(std::array<std::array<double, ErrorCategory::Size>, Co
 bool WasEnergySpent(const double& energy);
 bool WasEnergySpent(const std::array<double, ErrorCategory::Size> &energy);
 bool WasEnergySpent(const std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size> &energy);
-void WriteEnergyToFile(std::ofstream &outputLog, const double energy , const std::string &errorCat, const std::string &consumptionType, const std::string &padding = "");
+void WriteEnergyToFile(std::ofstream& outputLog, const double energy, const std::string_view errorCat, const std::string_view consumptionType, const std::string_view padding = "");
 
 bool IsAccessBufferCountVirgin(const std::array<std::array<uint64_t, AccessTypes::Size>, 1>& accessBuffer);
 bool IsAccessBufferCountVirgin(const std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size>& accessBuffer);

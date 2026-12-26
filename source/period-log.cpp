@@ -1,4 +1,5 @@
 #include "period-log.h"
+#include <sstream>
 
 template <bool isPrecise>
 PeriodLog<isPrecise>::PeriodLog(PeriodLog<isPrecise> &other, const size_t bitDepth) {
@@ -130,9 +131,7 @@ void PeriodLog<isPrecise>::CalculateEnergyConsumptionByErrorCategory(std::array<
 	const bool NaN = (consumptionTypeIndex == ConsumptionType::Precise) && (!respectiveConsumptionProfile.HasReferenceValues());
 
 	if (!NaN) {
-		const size_t tempBerIndex = 0;
-
-		const double energy = respectiveConsumptionProfile.EstimateEnergyConsumption(softwareProcessedBytes, bitDepth, dataSizeInBytes, consumptionTypeIndex, errorCat, tempBerIndex);
+		const double energy = respectiveConsumptionProfile.EstimateEnergyConsumption(softwareProcessedBytes, bitDepth, dataSizeInBytes, consumptionTypeIndex, errorCat);
 		
 		periodEnergy[consumptionTypeIndex][errorCat] = energy;
 	} else {

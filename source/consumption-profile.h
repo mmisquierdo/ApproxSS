@@ -1,40 +1,74 @@
-#ifndef CONSUMPTION_CONFIGURATION_H
-#define CONSUMPTION_CONFIGURATION_H
+#ifndef CONSUMPTION_PROFILE_H
+#define CONSUMPTION_PROFILE_H
 
-#include <memory>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <map>
+#include <memory>
+#include <string>
+#include <string_view>
 
 #include "compiling-options.h"
 
-struct ConsumptionType { 
-	static constexpr size_t Precise =		0;
-	static constexpr size_t Approximate =	1; 
-	static constexpr size_t Size =			2;
+struct ConsumptionType {
+	static constexpr size_t Precise     = 0;
+	static constexpr size_t Approximate = 1;
+	static constexpr size_t Size        = 2;
 };
 
-const std::array<const std::string, ConsumptionType::Size> ConsumptionTypeNames = {"Precise", "Approximate"};
+inline constexpr std::array<std::string_view, ConsumptionType::Size> ConsumptionTypeNames{
+	"Precise",
+	"Approximate",
+};
 
 class ConsumptionProfile {
-	const int64_t m_configurationId;
-	bool m_hasReferenceValues;
+	public:
+		using ConsumptionTable = std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size>;
 
-	std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size> m_consumptionValues;
+	private:
+		const int64_t m_configurationId;
+		const bool m_hasReferenceValues;
+		const ConsumptionTable m_consumptionValues;
+
+		void AppendConsumptionValues(std::string& s,
+									std::string_view lineStart,
+									const size_t consumptionType) const;
 
 	public:
-		ConsumptionProfile(const int64_t configurationId);
-		int64_t GetConfigurationId() const;
-		bool HasReferenceValues() const;
-		void SetHasReference(const bool hasReference);
-		std::string toString(const std::string& lineStart = "") const;
-		void StringfyConsumptionValues(std::string& s, const std::string& lineStart, const size_t consumptionType) const;
+		ConsumptionProfile(	const int64_t configurationId,
+							const bool hasReferenceValues,
+							const ConsumptionTable& consumptionValues = {})
+			: m_configurationId(configurationId),
+			m_hasReferenceValues(hasReferenceValues),
+			m_consumptionValues(consumptionValues) {}
 
-		double EstimateEnergyConsumption(const size_t processedBytes, const size_t bitDepth, const size_t dataSizeInBytes, const size_t consumptionTypeIndex, const size_t errorCat, const size_t berIndex = 0) const;
+		ConsumptionProfile(const ConsumptionProfile&) = default;
+		ConsumptionProfile& operator=(const ConsumptionProfile&) = delete;
 
-		void SetConsumptionValue(const size_t consumptionType, const size_t errorCat, const double consumptionValue);
-		double GetConsumptionValue(const size_t consumptionType, const size_t errorCat) const;
+		int64_t GetConfigurationId() const { return m_configurationId; }
+		bool HasReferenceValues() const { return m_hasReferenceValues; }
+
+		double GetConsumptionValue(const size_t consumptionType,const  size_t errorCat) const {
+			return m_consumptionValues[consumptionType][errorCat];
+		}
+
+		double EstimateEnergyConsumption(const size_t softwareProcessedBytes,
+										const size_t bitDepth,
+										const size_t dataSizeInBytes,
+										const size_t consumptionTypeIndex,
+										const size_t errorCat) const {
+			assert(dataSizeInBytes > 0);
+			const double proposedProcessedBytes = (static_cast<double>(softwareProcessedBytes) * static_cast<double>(bitDepth)) /
+				(static_cast<double>(dataSizeInBytes) * static_cast<double>(BYTE_SIZE));
+			return proposedProcessedBytes * m_consumptionValues[consumptionTypeIndex][errorCat];
+		}
+
+		std::string toString(std::string_view lineStart = "") const;
 };
 
-typedef std::map<int64_t, const std::unique_ptr<const ConsumptionProfile>> ConsumptionProfileMap; 
+using ConsumptionProfileMap = std::map<int64_t, std::unique_ptr<const ConsumptionProfile>>;
 extern ConsumptionProfileMap g_consumptionProfiles;
 
-#endif /* CONSUMPTION_CONFIGURATION_H */
+#endif /* CONSUMPTION_PROFILE_H */
