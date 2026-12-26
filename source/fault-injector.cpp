@@ -1010,65 +1010,13 @@ void GranularFaultInjector::InjectFault(uint8_t* const data, const double ber, A
 	}
 
 	DistanceBasedFaultInjector::DistanceBasedFaultInjector(const InjectionConfigurationReference& injectorCfg, const size_t dataSizeInBytes) : FaultInjector(injectorCfg) , m_dataSizeInBytes(dataSizeInBytes) {
-		#if MULTIPLE_BER_CONFIGURATION
-			for (size_t i = 0; i < ErrorCategory::Size; ++i) {
-				//this->m_recordArray[i] = std::unique_ptr<DistanceBasedInjectorRecord[]>((DistanceBasedInjectorRecord*) std::malloc(sizeof(DistanceBasedInjectorRecord) * injectorCfg.GetBerCount(i))); // "not supported" by Pin 4.0
-				this->m_recordArray[i] = std::unique_ptr<DistanceBasedInjectorRecord[]>(new DistanceBasedInjectorRecord[injectorCfg.GetBerCount(i)]);
-
-				for (size_t j = 0; j < injectorCfg.GetBerCount(i); ++j) {
-					this->m_recordArray[i][j] = DistanceBasedInjectorRecord(injectorCfg.GetBer(i, j), this->m_dataSizeInBytes, this->GetBitDepth());
-				}
-			}
-
-			this->ReviseRecords();
-		#else
-			for (size_t i = 0; i < ErrorCategory::Size; ++i) {
-				this->m_record[i] = DistanceBasedInjectorRecord(injectorCfg.GetBer(i), this->m_dataSizeInBytes, this->GetBitDepth());
-			}
-		#endif
+		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
+			this->m_record[i] = DistanceBasedInjectorRecord(injectorCfg.GetBer(i), this->m_dataSizeInBytes, this->GetBitDepth());
+		}
 	};
 
-	#if MULTIPLE_BER_CONFIGURATION
-		void DistanceBasedFaultInjector::AdvanceBerIndex() {
-			this->ReviseRecords();
-		}
-
-		void DistanceBasedFaultInjector::ResetBerIndex(const uint64_t newCreationPeriod) {
-			InjectionConfigurationLocal::ResetBerIndex(newCreationPeriod);
-			this->ReviseRecords();
-		}
-
-		void DistanceBasedFaultInjector::ReviseRecord(const size_t errorCat) {
-			this->m_record[errorCat] = this->GetInjectorRecord(errorCat, this->GetBerCurrentIndex(errorCat));
-		}
-
-		void DistanceBasedFaultInjector::ReviseRecords() {
-			for (size_t i = 0; i < ErrorCategory::Size; ++i) {
-				this->ReviseRecord(i);
-			}
-		}
-
-		DistanceBasedInjectorRecord* DistanceBasedFaultInjector::GetInjectorRecord(const size_t errorCat, const size_t index) {
-			return &(this->m_recordArray[errorCat][index % this->GetBerCount(errorCat)]);
-		}
-
-		void DistanceBasedFaultInjector::InjectFault(uint8_t* data, const size_t errorCat, const size_t recordIndex, const ssize_t accessSizeInBytes, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
-			DistanceBasedInjectorRecord& record = *(this->GetInjectorRecord(errorCat, recordIndex));
-
-			/*if (!record.IsEnabled()) {
-				return;
-			}*/
-
-			this->InjectFault(data, record, accessSizeInBytes, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
-		}
-	#endif
-
 	DistanceBasedInjectorRecord* DistanceBasedFaultInjector::GetInjectorRecord(const size_t errorCat) {
-		#if MULTIPLE_BER_CONFIGURATION
-			return this->m_record[errorCat];
-		#else
-			return &this->m_record[errorCat];
-		#endif
+		return &this->m_record[errorCat];
 	}
 
 	void DistanceBasedFaultInjector::InjectFault(uint8_t* data, DistanceBasedInjectorRecord& injectorRecord, ssize_t accessSizeInBytes, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {

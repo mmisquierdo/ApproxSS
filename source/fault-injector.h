@@ -523,26 +523,9 @@ class GranularFaultInjector : public FaultInjector {
 		protected:
 			const size_t m_dataSizeInBytes;
 
-			#if MULTIPLE_BER_CONFIGURATION
-				std::array<DistanceBasedInjectorRecord*,					ErrorCategory::Size> m_record;
-
-				std::array<std::unique_ptr<DistanceBasedInjectorRecord[]>, 	ErrorCategory::Size> m_recordArray;
-				std::array<size_t, 											ErrorCategory::Size> m_recordCount;
-			#else
-				std::array<DistanceBasedInjectorRecord, 					ErrorCategory::Size> m_record;
-			#endif
+			std::array<DistanceBasedInjectorRecord, 					ErrorCategory::Size> m_record;
 
 		public:
-			#if MULTIPLE_BER_CONFIGURATION
-				void ReviseRecord(const size_t errorCat);
-
-				void AdvanceBerIndex(); 
-				void ResetBerIndex(const uint64_t newCreationPeriod);
-				void ReviseRecords(); 
-
-				DistanceBasedInjectorRecord* GetInjectorRecord(const size_t errorCat, const size_t index);
-				void InjectFault(uint8_t* data, const size_t errorCat, const size_t recordIndex, const ssize_t accessSizeInBytes, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
-			#endif
 			
 			DistanceBasedFaultInjector(const InjectionConfigurationReference& injectorCfg, const size_t dataSizeInBytes);
 

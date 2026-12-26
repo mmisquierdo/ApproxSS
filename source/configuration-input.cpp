@@ -173,39 +173,18 @@ void PintoolInput::ProcessBerConfiguration(const std::string& values, const size
 }
 
 void PintoolInput::ProcessBerConfiguration(const std::string& values, const size_t lineCount, InjectionConfigurationReference& injectorCfg, const size_t errorCat) {
-	#if MULTIPLE_BER_CONFIGURATION
-		injectorCfg.SetBerCount(errorCat, PintoolInput::CountCharacter(values, lineCount, ';', 1));
+	PintoolInput::CountCharacter(values, lineCount, ';', 1, 1);
+	ErrorTypeStore ber;
 
-		std::string nextValues = values;
-		for (size_t i = 0; i < injectorCfg.GetBerCount(errorCat); ++i) {
-			std::string currentValue;
-
-			PintoolInput::SeparateStringOn(nextValues, lineCount, currentValue, nextValues, ';');
-
-			ErrorTypeStore ber;
-
-			#if MULTIPLE_BER_ELEMENT
-				PintoolInput::ProcessBerConfiguration(currentValue, lineCount, injectorCfg.GetBitDepth(), ber);
-			#else
-				PintoolInput::ProcessBerConfiguration(currentValue, lineCount, ber);
-			#endif
-
-			injectorCfg.SetBer(errorCat, i, ber);
-		}
+	std::string cleanValue = values.substr(0, values.find(';'));
+	
+	#if MULTIPLE_BER_ELEMENT
+		PintoolInput::ProcessBerConfiguration(cleanValue, lineCount, injectorCfg.GetBitDepth(), ber);
 	#else
-		PintoolInput::CountCharacter(values, lineCount, ';', 1, 1);
-		ErrorTypeStore ber;
-
-		std::string cleanValue = values.substr(0, values.find(';'));
-		
-		#if MULTIPLE_BER_ELEMENT
-			PintoolInput::ProcessBerConfiguration(cleanValue, lineCount, injectorCfg.GetBitDepth(), ber);
-		#else
-			PintoolInput::ProcessBerConfiguration(cleanValue, lineCount, ber);
-		#endif
-
-		injectorCfg.SetBer(errorCat, ber);
+		PintoolInput::ProcessBerConfiguration(cleanValue, lineCount, ber);
 	#endif
+
+	injectorCfg.SetBer(errorCat, ber);
 }
 
 void PintoolInput::ProcessConsumptionValue(std::ifstream& inputFile, std::string& line, size_t& lineCount, ConsumptionProfile& consumptionProfile, const InjectionConfigurationReference& respectiveInjectorCfg, const size_t consumptionType) {
@@ -229,33 +208,10 @@ void PintoolInput::ProcessConsumptionValue(std::ifstream& inputFile, std::string
 }
 
 void PintoolInput::ProcessConsumptionValue(const std::string& values, const size_t lineCount, ConsumptionProfile& consumptionProfile, const InjectionConfigurationReference& respectiveInjectorCfg, const size_t consumptionType, const size_t errorCat) {
-	#if MULTIPLE_BER_CONFIGURATION
-		const size_t semiColonCount = PintoolInput::CountCharacter(values, lineCount, ';', 1);
-		if (semiColonCount != respectiveInjectorCfg.GetBerCount(errorCat)) {
-			std::cerr << "ApproxSS Error: malformed energy consumption profile. Configuration " << consumptionProfile.GetConfigurationId() << " must have the same amount of energy consumption values as BERs. Found: " << semiColonCount << " semicolons. Expected: " << respectiveInjectorCfg.GetBerCount(errorCat) << "." << std::endl; 
-			PIN_ExitProcess(EXIT_FAILURE);
-		}
-
-		consumptionProfile.SetConsumptionValueCount(consumptionType, errorCat, semiColonCount);
-
-		std::string nextValues = values;
-		for (size_t i = 0; i < semiColonCount; ++i) {
-			std::string currentValue;
-
-			PintoolInput::SeparateStringOn(nextValues, lineCount, currentValue, nextValues, ';');
-
-			double consumptionValue;
-			PintoolInput::ProcessConsumptionValue(currentValue, lineCount, consumptionValue);
-
-			consumptionProfile.SetConsumptionValue(consumptionType, errorCat, i, consumptionValue);
-
-		}
-	#else
-		PintoolInput::CountCharacter(values, lineCount, ';', 1, 1);
-		double consumptionValue;
-		PintoolInput::ProcessConsumptionValue(values, lineCount, consumptionValue);
-		consumptionProfile.SetConsumptionValue(consumptionType, errorCat, consumptionValue);
-	#endif
+	PintoolInput::CountCharacter(values, lineCount, ';', 1, 1);
+	double consumptionValue;
+	PintoolInput::ProcessConsumptionValue(values, lineCount, consumptionValue);
+	consumptionProfile.SetConsumptionValue(consumptionType, errorCat, consumptionValue);
 }
 
 void PintoolInput::SeparateStringOn(const std::string& inputLine, const size_t lineCount, std::string& fistPart, std::string& secondPart, const char separator) {

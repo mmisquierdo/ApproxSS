@@ -65,7 +65,7 @@ void ApproximateBufferMapRecord::ReactivateBuffer(const int64_t period) {
 
 //MUST LOCK
 ADDRINT ApproximateBufferMapRecord::GetWriteAddressFromIterator(const PendingWrites::const_iterator& it) {
-	#if !MULTIPLE_BER_CONFIGURATION && !LOG_FAULTS
+	#if !LOG_FAULTS
 		return *it;
 	#else
 		return it->first;
@@ -74,29 +74,17 @@ ADDRINT ApproximateBufferMapRecord::GetWriteAddressFromIterator(const PendingWri
 
 //MUST LOCK
 auto ApproximateBufferMapRecord::GetWriteBerFromIterator(const PendingWrites::const_iterator& it) {
-	#if MULTIPLE_BER_CONFIGURATION
-		#if LOG_FAULTS
-			return it->second.first;
-		#else
-			return it->second;
-		#endif
+	#if !DISTANCE_BASED_FAULT_INJECTOR
+		return this->m_faultInjector.GetBer(ErrorCategory::Write);
 	#else
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			return this->m_faultInjector.GetBer(ErrorCategory::Write);
-		#else
-			return this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write);
-		#endif
+		return this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write);
 	#endif
 }
 
 #if LOG_FAULTS
 	//MUST LOCK
 	uint64_t* ApproximateBufferMapRecord::GetWriteErrorsLogFromIterator(const PendingWrites::const_iterator& it) {
-		#if MULTIPLE_BER_CONFIGURATION
-			return it->second.second;
-		#else
-			return it->second;
-		#endif
+		return it->second;
 	}
 #endif
 
@@ -125,7 +113,7 @@ void ApproximateBufferMapRecord::ApplyFaultyWrite(const ADDRINT accessedAddress)
 //MUST LOCK
 void ApproximateBufferMapRecord::ApplyFaultyWrite(const ADDRINT initialAddress, const ADDRINT finalAddress) {
 	PendingWrites::const_iterator lowerIt = this->m_pendingWrites.lower_bound(initialAddress);
-	#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+	#if LOG_FAULTS
 		while (lowerIt != this->m_pendingWrites.cend() && lowerIt->first	< finalAddress)
 	#else
 		while (lowerIt != this->m_pendingWrites.cend() && *lowerIt			< finalAddress)
@@ -144,28 +132,10 @@ void ApproximateBufferMapRecord::ApplyAllWriteErrors() {
 
 //MUST LOCK
 void ApproximateBufferMapRecord::RecordFaultyWrite(const ADDRINT address, PendingWrites::const_iterator& hint) {
-	#if MULTIPLE_BER_CONFIGURATION
-		#if LOG_FAULTS
-			#if !DISTANCE_BASED_FAULT_INJECTOR
-				const auto& insertedValue = std::make_pair(this->m_faultInjector.GetBer(ErrorCategory::Write), this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write));
-			#else
-				std::pair<DistanceBasedInjectorRecord*, uint64_t*> insertedValue = std::make_pair(this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write), this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write));
-			#endif
-		#else
-			#if !DISTANCE_BASED_FAULT_INJECTOR
-				const auto& insertedValue = this->m_faultInjector.GetBer(ErrorCategory::Write);
-			#else
-				DistanceBasedInjectorRecord* insertedValue = this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write);
-			#endif
-		#endif
-
-		hint = this->m_pendingWrites.insert_or_assign(hint, address, insertedValue);
+	#if LOG_FAULTS
+		hint = this->m_pendingWrites.insert_or_assign(hint, address, this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write));
 	#else
-		#if LOG_FAULTS
-			hint = this->m_pendingWrites.insert_or_assign(hint, address, this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write));
-		#else
-			hint = this->m_pendingWrites.insert(hint, address);
-		#endif
+		hint = this->m_pendingWrites.insert(hint, address);
 	#endif
 
 	++hint;

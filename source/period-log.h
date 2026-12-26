@@ -26,10 +26,6 @@ class PeriodLog {
 
 		void IncreaseAccess(const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread), const size_t type, const size_t size /*in bytes*/);
 
-		#if MULTIPLE_BER_CONFIGURATION
-			void WriteBerIndexesToFile(std::ofstream& outputLog, const InjectionConfigurationReference& injectorConfigurationReference, const std::string& basePadding = "") const;
-		#endif
-
 		PeriodLog(PeriodLog<isPrecise>& other, const size_t bitDepth);
 		PeriodLog(const int64_t period, const size_t bitDepth);
 

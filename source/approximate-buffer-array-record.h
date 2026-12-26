@@ -33,21 +33,9 @@ class InjectionRecord {
 	}
 };
 
-#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+#if LOG_FAULTS
 	class WriteSupportRecord {
 		public:
-			#if MULTIPLE_BER_CONFIGURATION
-				#if !DISTANCE_BASED_FAULT_INJECTOR
-					#if MULTIPLE_BER_ELEMENT
-						double const * writeSupport;
-					#else
-						double writeSupport;
-					#endif
-				#else
-					DistanceBasedInjectorRecord* writeSupport;
-				#endif
-			#endif
-
 			#if LOG_FAULTS
 				uint64_t* writeErrorsCountByBit;
 			#endif
@@ -112,7 +100,7 @@ namespace BorrowedMemory {
     extern InjectionRecordPool g_injectionRecords;
     extern ReadBackupsPool g_readBackups;
 
-    #if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+    #if LOG_FAULTS
         using WriteSupportRecordPool = SlabPool<WriteSupportRecord, false>;
         extern WriteSupportRecordPool g_writeSupportRecordPool;
     #endif
@@ -130,7 +118,7 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
         size_t m_recordsCapacity     = 0;
         size_t m_readBackupsCapacity = 0;
 
-		#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+		#if LOG_FAULTS
             std::unique_ptr<WriteSupportRecord[]> m_writeSupportRecords;
             size_t m_writeSupportRecordsCapacity = 0;
         #endif

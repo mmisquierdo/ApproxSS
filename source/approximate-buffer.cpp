@@ -60,10 +60,6 @@ ApproximateBuffer::~ApproximateBuffer() {
 //MUST LOCK
 //AND m_isActive MUST BE CHECKED
 void ApproximateBuffer::ReactivateBuffer(const int64_t creationPeriod) {
-	#if MULTIPLE_BER_CONFIGURATION
-		this->m_faultInjector.ResetBerIndex(creationPeriod);
-	#endif
-
 	ApproximateBuffer::InitializeRecordsAndBackups(creationPeriod);
 
 	//this->m_creationPeriod = creationPeriod;
@@ -85,10 +81,6 @@ void ApproximateBuffer::NextPeriod(const int64_t period) {
 	#endif
 
 	//this->StoreCurrentPeriodLog();
-
-	#if MULTIPLE_BER_CONFIGURATION
-		this->m_faultInjector.AdvanceBerIndex();
-	#endif
 
 	TrackingBuffer<false>::NextPeriod(period);
 
@@ -196,7 +188,7 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 				if (currentMarker > initialMarker) {
 					const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive, initialMarker, currentMarker);
 
-					if (ber || !MULTIPLE_BER_CONFIGURATION) {
+					if (ber) {
 						#if OVERCHARGE_FLIP_BACK
 							this->m_faultInjector.InjectFaultOvercharged(reinterpret_cast<uint8_t*>(accessedAddress));
 						#else
@@ -219,13 +211,9 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 						uint64_t* const passiveErrorCount = this->GetPassiveErrorsLogFromIterator(it);
 					#endif
 
-					#if MULTIPLE_BER_CONFIGURATION
-						const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive, this->m_faultInjector.GetBerIndexFromPeriod(initialMarker));
-					#else
-						const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive);
-					#endif
+					const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive);
 
-					if (ber || !MULTIPLE_BER_CONFIGURATION) { //if MULTIPLE_BER_CONFIGURATION is false, the check is optimized away
+					if (ber) {
 						this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(passiveErrorCount));
 					}
 				}

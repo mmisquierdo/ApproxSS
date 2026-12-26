@@ -13,34 +13,10 @@ typedef std::map<const ADDRINT, std::pair<bool, std::unique_ptr<uint8_t[]>>> Rem
 typedef std::map<const ADDRINT, uint8_t*> RemainingReads;
 #endif
 
-#if MULTIPLE_BER_CONFIGURATION
-	#if LOG_FAULTS
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			#if MULTIPLE_BER_ELEMENT
-				typedef std::map<const ADDRINT, std::pair<double const *, uint64_t*>>				PendingWrites;
-			#else
-				typedef std::map<const ADDRINT, std::pair<double, uint64_t*>>						PendingWrites;
-			#endif
-		#else
-			typedef std::map<const ADDRINT, std::pair<DistanceBasedInjectorRecord*, uint64_t*>>	PendingWrites;
-		#endif
-	#else
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			#if MULTIPLE_BER_ELEMENT
-				typedef std::map<const ADDRINT, double const *>									PendingWrites;
-			#else
-				typedef std::map<const ADDRINT, double>											PendingWrites;
-			#endif
-		#else
-			typedef std::map<const ADDRINT, DistanceBasedInjectorRecord*>							PendingWrites;
-		#endif
-	#endif
+#if LOG_FAULTS
+	typedef std::map<const ADDRINT, uint64_t*> 	PendingWrites;
 #else
-	#if LOG_FAULTS
-		typedef std::map<const ADDRINT, uint64_t*>													PendingWrites;
-	#else
-		typedef std::set<const ADDRINT>															PendingWrites;
-	#endif
+	typedef std::set<const ADDRINT>				PendingWrites;
 #endif
 
 class ApproximateBufferMapRecord : public ApproximateBuffer {

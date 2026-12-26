@@ -11,7 +11,7 @@ namespace BorrowedMemory {
 		InjectionRecordPool g_injectionRecords;
 		ReadBackupsPool g_readBackups;
 
-		#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+		#if LOG_FAULTS
 			WriteSupportRecordPool g_writeSupportRecordPool;
 		#endif
 	//#endif
@@ -45,7 +45,7 @@ void ApproximateBufferArrayRecord::InitializeRecordsAndBackups(const int64_t per
     this->m_records = BorrowedMemory::g_injectionRecords.Acquire(this->GetNumberOfElements(), this->m_recordsCapacity);
     this->m_readBackups = BorrowedMemory::g_readBackups.Acquire(this->GetTotalNecessaryReadBackupSize(), this->m_readBackupsCapacity);
 
-	#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+	#if LOG_FAULTS
         this->m_writeSupportRecords = BorrowedMemory::g_writeSupportRecordPool.Acquire(this->GetNumberOfElements(), this->m_writeSupportRecordsCapacity);
     #endif
 }
@@ -58,14 +58,14 @@ void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAway
         BorrowedMemory::g_injectionRecords.Release(std::move(this->m_records), this->m_recordsCapacity);
         BorrowedMemory::g_readBackups.Release(std::move(this->m_readBackups), this->m_readBackupsCapacity);
 
-        #if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+        #if LOG_FAULTS
             BorrowedMemory::g_writeSupportRecordPool.Release(std::move(this->m_writeSupportRecords), this->m_writeSupportRecordsCapacity);
         #endif
     } else {
         this->m_records.reset();
         this->m_readBackups.reset();
 
-        #if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+        #if LOG_FAULTS
             this->m_writeSupportRecords.reset();
         #endif
     }
@@ -73,7 +73,7 @@ void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAway
     this->m_recordsCapacity     = 0;
     this->m_readBackupsCapacity = 0;
 
-    #if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+    #if LOG_FAULTS
         this->m_writeSupportRecordsCapacity = 0;
     #endif
 }
@@ -310,14 +310,6 @@ void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
 
 //MUST LOCK
 void ApproximateBufferArrayRecord::RecordFaultyWriteSupport(const size_t elementIndex) {
-	#if MULTIPLE_BER_CONFIGURATION
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			this->m_writeSupportRecords[elementIndex].writeSupport = this->m_faultInjector.GetBer(ErrorCategory::Write);
-		#else
-			this->m_writeSupportRecords[elementIndex].writeSupport = this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write);
-		#endif
-	#endif
-
 	#if LOG_FAULTS
 		this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit	= this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write);
 	#endif
@@ -336,17 +328,9 @@ void ApproximateBufferArrayRecord::ReverseFaultyRead(const size_t elementIndex, 
 //MUST LOCK
 auto ApproximateBufferArrayRecord::GetWriteBer(const size_t elementIndex) {
 	#if !DISTANCE_BASED_FAULT_INJECTOR
-		#if MULTIPLE_BER_CONFIGURATION 
-			return this->m_writeSupportRecords[elementIndex].writeSupport;
-		#else
-			return this->m_faultInjector.GetBer(ErrorCategory::Write);
-		#endif
+		return this->m_faultInjector.GetBer(ErrorCategory::Write);
 	#else
-		#if MULTIPLE_BER_CONFIGURATION
-			return this->m_writeSupportRecords[elementIndex].writeSupport;
-		#else
-			return this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write);
-		#endif
+		return this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write);
 	#endif
 }
 
@@ -413,7 +397,7 @@ void ApproximateBufferArrayRecord::ProcessWrittenMemoryElement(InjectionRecord* 
 		this->UpdateLastAccessPeriod(elementIndex);
 	#endif
 
-	#if MULTIPLE_BER_CONFIGURATION || LOG_FAULTS
+	#if LOG_FAULTS
 		if (shouldInject) {
 			this->RecordFaultyWriteSupport(elementIndex);
 		}

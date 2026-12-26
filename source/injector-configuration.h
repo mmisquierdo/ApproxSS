@@ -27,16 +27,6 @@ extern int64_t g_currentPeriod;
 	#endif
 #endif
 
-//#if MULTIPLE_BER_CONFIGURATION
-	class MultiBer {
-		public:
-			std::unique_ptr<ErrorTypeStore[]> values;
-			size_t count;
-
-		MultiBer();
-	};
-//#endif
-
 class InjectionConfigurationReference;
 
 class InjectionConfigurationBase {
@@ -76,11 +66,7 @@ class InjectionConfigurationBase {
 
 class InjectionConfigurationReference : public virtual InjectionConfigurationBase {
 	private:
-		#if MULTIPLE_BER_CONFIGURATION
-			std::array<MultiBer, ErrorCategory::Size> m_bers;
-		#else 
-			std::array<ErrorTypeStore, ErrorCategory::Size> m_bers;
-		#endif
+		std::array<ErrorTypeStore, ErrorCategory::Size> m_bers;
 
 	public: 
 		InjectionConfigurationReference();
@@ -91,17 +77,8 @@ class InjectionConfigurationReference : public virtual InjectionConfigurationBas
 		std::string BerToString(const MultiBer& ber) const;
 		std::string toString(const std::string& lineStart = "") const;
 
-		#if MULTIPLE_BER_CONFIGURATION
-			ErrorType GetBer(const size_t errorCat, const size_t index) const;
-			void SetBer(const size_t errorCat, const size_t index, ErrorTypeStore& ber);
-
-			size_t GetBerCount(const size_t errorCat) const;
-			void SetBerCount(const size_t errorCat, const size_t count);
-			
-		#else
-			ErrorType GetBer(const size_t errorCat) const;
-			void SetBer(const size_t errorCat, ErrorTypeStore& ber);
-		#endif
+		ErrorType GetBer(const size_t errorCat) const;
+		void SetBer(const size_t errorCat, ErrorTypeStore& ber);
 };
 
 class InjectionConfigurationLocal : public virtual InjectionConfigurationBase {
@@ -109,11 +86,6 @@ class InjectionConfigurationLocal : public virtual InjectionConfigurationBase {
 		std::array<bool, ErrorCategory::Size> m_isInjectable;
 
 		std::array<ErrorType, ErrorCategory::Size> m_bers;
-
-		#if MULTIPLE_BER_CONFIGURATION
-			const InjectionConfigurationReference& m_reference;
-			//uint64_t m_creationPeriod;
-		#endif
 
 	public:
 		InjectionConfigurationLocal(const InjectionConfigurationReference& reference);
@@ -124,23 +96,6 @@ class InjectionConfigurationLocal : public virtual InjectionConfigurationBase {
 		ErrorType GetBer(const size_t errorCat) const;
 
 		const InjectionConfigurationReference& GetReferenceConfiguration() const;
-
-		#if MULTIPLE_BER_CONFIGURATION
-			ErrorType GetBer(const size_t errorCat, const size_t index) const;	
-
-			uint64_t GetBerCurrentIndex(const size_t errorCat) const;
-			uint64_t GetCreationPeriod() const;
-			uint64_t GetBerIndex() const;
-			#if ENABLE_PASSIVE_INJECTION
-			uint64_t GetBerIndexFromPeriod(const int64_t period) const;
-			#endif
-			size_t GetBerCount(const size_t errorCat) const;
-
-			void AdvanceBerIndex();
-			void ResetBerIndex(const uint64_t newCreationPeriod);
-			void UpdateBers();
-			void UpdateBer(const size_t errorCat);
-		#endif
 
 		#if OVERCHARGE_BER 
 			double GetBer(size_t errorCat, uint64_t pastIndex, const uint64_t currentIndex) const;

@@ -56,15 +56,6 @@ bool PeriodLog<isPrecise>::IsVirgin() const {
 	return IsAccessBufferCountVirgin(this->m_accessedBytesCount);
 }
 
-#if MULTIPLE_BER_CONFIGURATION
-	template <bool isPrecise>
-	void PeriodLog<isPrecise>::WriteBerIndexesToFile(std::ofstream &outputLog, const InjectionConfigurationReference& injectorConfigurationReference, const std::string &basePadding /*= ""*/) const {
-		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
-			outputLog << basePadding << ErrorCategoryNames[i] << " sub-BER index: " << (this->m_period % injectorConfigurationReference.GetBerCount(i)) << std::endl; //this->m_berIndex[i] << std::endl;
-		}
-	}
-#endif
-
 #if LOG_FAULTS
 	template <bool isPrecise>
 	uint64_t* PeriodLog<isPrecise>::GetErrorCountsByBit(const size_t errorCat) const {
@@ -121,10 +112,6 @@ void PeriodLog<isPrecise>::WriteAccessLogToFile(std::ofstream &outputLog, const 
 	}
 	//outputLog << std::endl;
 
-	#if MULTIPLE_BER_CONFIGURATION
-		this->WriteBerIndexesToFile(outputLog, injectorConfigurationReference, padding);
-	#endif
-
 	#if LOG_FAULTS
 		outputLog << std::endl;
 		outputLog << padding << "Injections {" << std::endl;
@@ -143,11 +130,7 @@ void PeriodLog<isPrecise>::CalculateEnergyConsumptionByErrorCategory(std::array<
 	const bool NaN = (consumptionTypeIndex == ConsumptionType::Precise) && (!respectiveConsumptionProfile.HasReferenceValues());
 
 	if (!NaN) {
-		#if MULTIPLE_BER_CONFIGURATION
-			const size_t tempBerIndex = this->m_period % respectiveConsumptionProfile.GetConsumptionValueCount(errorCat);  //this->m_berIndex[errorCat];
-		#else
-			const size_t tempBerIndex = 0;
-		#endif
+		const size_t tempBerIndex = 0;
 
 		const double energy = respectiveConsumptionProfile.EstimateEnergyConsumption(softwareProcessedBytes, bitDepth, dataSizeInBytes, consumptionTypeIndex, errorCat, tempBerIndex);
 		
