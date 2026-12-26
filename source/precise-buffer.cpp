@@ -73,11 +73,15 @@ void PreciseBuffer::HandleMemoryReadSIMD(const ADDRINT initialAddress, const uin
 }
 
 void PreciseBuffer::HandleMemoryReadSingleElementSafe(const ADDRINT accessedAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
-	#if ENABLE_READ_THEN_STATS
-		++g_readStats.scalarPrecise;
-	#endif
-	
-	this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
+    #if ENABLE_READ_THEN_STATS
+        ++g_readStats.scalarPrecise;
+    #endif
+    this->m_periodLog.IncreaseAccess(false IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
+    #if ENABLE_FAST_READ_SKIP
+        if (!FastReadSkip::HasArmedSlot(this)) {
+            this->TryArmFastReadSkip(isThreadInjectionEnabled);
+        }
+    #endif
 }
 
 void PreciseBuffer::HandleMemoryReadScattered(IMULTI_ELEMENT_OPERAND const * const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
@@ -86,11 +90,11 @@ void PreciseBuffer::HandleMemoryReadScattered(IMULTI_ELEMENT_OPERAND const * con
 
 #if ENABLE_FAST_READ_SKIP
 	void PreciseBuffer::TryArmFastReadSkip(const bool /*isThreadInjectionEnabled*/) {
-		const ADDRINT bufBase = this->initial(); //TODO: remove this unnecessary ...
+		const ADDRINT bufBase = this->initial(); 
 		const ADDRINT bufSpan = this->final() - bufBase;
-		if (bufSpan == 0) {
+		/*if (bufSpan == 0) { // already checked inside Arm
 			return;
-		}
-		FastReadSkip::ArmSlot(this, bufBase, bufSpan, 1ULL << 30, 0, /*isPrecise=*/true);
+		}*/
+		FastReadSkip::ArmSlot(this, bufBase, bufSpan, 1ULL << 30, 0, true);
 	}
 #endif

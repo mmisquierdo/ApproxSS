@@ -59,6 +59,8 @@ class CustomInjector : public FaultInjector {
 				}
 			#endif
 			this->m_nextEvictSlot = 0;
+			this->m_hotSlot       = 0;
+			this->m_fastReadSlot  = 0;
 		}
 
 	public:
@@ -107,7 +109,7 @@ class CustomInjector : public FaultInjector {
 				return result;
 			}
 
-			// Uniform in [0, 1) with 2^-64 resolution near 0 (accurate down to ~1e-19 BER)
+			// Uniform in [0, 1] with 2^-64 resolution near 0 (accurate down to ~1e-19 BER)
 			[[gnu::always_inline]] inline double NextDouble01() noexcept {
 				return static_cast<double>(Next()) * 0x1.0p-64;
 			}
@@ -144,14 +146,14 @@ class CustomInjector : public FaultInjector {
 
 			struct BerSkipEntry {
 				// Hot fields kept together in the first 64-byte cache line
-				const double* ber             	= nullptr;
-				size_t countStart             	= 0;
-				size_t bitDepth               	= 0;
+				const double* ber               = nullptr;
+				size_t countStart               = 0;
+				size_t bitDepth                 = 0;
 				uint64_t elementsUntilNextFault = 0;
-				uint64_t alwaysFlipMask       	= 0;   // bits with ber[k] >= 1.0
-				uint64_t activeRandomMask     	= 0;   // bits with 0.0 < ber[k] < 1.0
-				double invLogSurvival         	= 0.0; // 1.0 / sum(log1p(-ber[k]))
-				SkipMode mode                 	= SkipMode::AllDeterministic;
+				uint64_t alwaysFlipMask         = 0;   // bits with ber[k] >= 1.0
+				uint64_t activeRandomMask       = 0;   // bits with 0.0 < ber[k] < 1.0
+				double invLogSurvival           = 0.0; // 1.0 / sum(log1p(-ber[k]))
+				SkipMode mode                   = SkipMode::AllDeterministic;
 
 				// Cold table (only touched on fault hits): P(bit k flips | >=1 flip in [k, bitDepth))
 				std::array<double, 64> condProb{};
@@ -160,12 +162,19 @@ class CustomInjector : public FaultInjector {
 			static constexpr size_t kSkipCacheSlots = 4; // Keeps Read/Write BER countdowns independent
 			std::array<BerSkipEntry, kSkipCacheSlots> m_skipCache{};
 			uint8_t m_nextEvictSlot = 0;
+			uint8_t m_hotSlot       = 0;
+			uint8_t m_fastReadSlot  = 0;
 
-			[[gnu::always_inline]] inline BerSkipEntry& GetOrInitSkipEntry(double const* const ber,	const size_t countStart, const size_t bitDepth) noexcept {
+			[[gnu::always_inline]] inline BerSkipEntry& GetOrInitSkipEntry(double const* const ber, const size_t countStart, const size_t bitDepth) noexcept {
+				BerSkipEntry& hot = this->m_skipCache[this->m_hotSlot];
+				if (__builtin_expect(
+						hot.ber == ber && hot.countStart == countStart && hot.bitDepth == bitDepth, 1)) {
+					return hot;
+				}
 				for (size_t s = 0; s < kSkipCacheSlots; ++s) {
 					BerSkipEntry& e = this->m_skipCache[s];
-					if (__builtin_expect(
-							e.ber == ber && e.countStart == countStart && e.bitDepth == bitDepth, 1)) {
+					if (e.ber == ber && e.countStart == countStart && e.bitDepth == bitDepth) {
+						this->m_hotSlot = static_cast<uint8_t>(s);
 						return e;
 					}
 				}
@@ -198,17 +207,18 @@ class CustomInjector : public FaultInjector {
 					return;
 				}
 
-				BerSkipEntry& e0 = this->m_skipCache[0];
+				BerSkipEntry& hot = this->m_skipCache[this->m_hotSlot];
 				if (__builtin_expect(
-						e0.ber == ber &&
 						#if LSB_DROPPING
-							e0.countStart == 0 &&
+							!this->HasLSBDropping() &&
+							hot.countStart == 0 &&
 						#endif
-						e0.bitDepth == this->GetBitDepth() &&
-						e0.mode == SkipMode::GeometricSkipNoAlways &&
-						e0.elementsUntilNextFault >= numElements, 1)) {
+						hot.ber == ber &&
+						hot.bitDepth == this->GetBitDepth() &&
+						hot.mode == SkipMode::GeometricSkipNoAlways &&
+						hot.elementsUntilNextFault >= numElements, 1)) {
 					g_injectionCalls += numElements;
-					e0.elementsUntilNextFault -= numElements;
+					hot.elementsUntilNextFault -= numElements;
 					return;
 				}
 
@@ -227,11 +237,18 @@ class CustomInjector : public FaultInjector {
 			static constexpr size_t kSkipCacheSlots = 4; // Keeps Read/Write BER streams independent
 			std::array<UniformSkipEntry, kSkipCacheSlots> m_uniformSkipCache{};
 			uint8_t m_nextEvictSlot = 0;
+			uint8_t m_hotSlot       = 0;
+			uint8_t m_fastReadSlot  = 0;
 
 			[[gnu::always_inline]] inline UniformSkipEntry& GetOrInitUniformSkipEntry(const double ber) noexcept {
+				UniformSkipEntry& hot = this->m_uniformSkipCache[this->m_hotSlot];
+				if (__builtin_expect(hot.ber == ber, 1)) {
+					return hot;
+				}
 				for (size_t s = 0; s < kSkipCacheSlots; ++s) {
 					UniformSkipEntry& e = this->m_uniformSkipCache[s];
-					if (__builtin_expect(e.ber == ber, 1)) {
+					if (e.ber == ber) {
+						this->m_hotSlot = static_cast<uint8_t>(s);
 						return e;
 					}
 				}
@@ -265,15 +282,18 @@ class CustomInjector : public FaultInjector {
 				}
 
 				const size_t bitDepth    = this->GetBitDepth();
-				UniformSkipEntry& e0     = this->m_uniformSkipCache[0];
+				UniformSkipEntry& hot    = this->m_uniformSkipCache[this->m_hotSlot];
 				const uint64_t totalBits = static_cast<uint64_t>(numElements) * bitDepth;
 				if (__builtin_expect(
+						#if LSB_DROPPING
+							!this->HasLSBDropping() &&
+						#endif
 						bitDepth > 0 && bitDepth <= 64 &&
-						e0.ber == ber &&
-						e0.useGeometric &&
-						e0.bitsUntilNextFault >= totalBits, 1)) {
+						hot.ber == ber &&
+						hot.useGeometric &&
+						hot.bitsUntilNextFault >= totalBits, 1)) {
 					g_injectionCalls += numElements;
-					e0.bitsUntilNextFault -= totalBits;
+					hot.bitsUntilNextFault -= totalBits;
 					return;
 				}
 
@@ -281,43 +301,61 @@ class CustomInjector : public FaultInjector {
 					data, numElements, dataSize, ber, toBackup
 					IF_COMMA_LOGGING_FAULTS(injectedByBit));
 			}
-				
+
 		#endif
 
 		#if ENABLE_FAST_READ_SKIP
 			#if MULTIPLE_BER_ELEMENT
-				inline uint64_t GetFastReadSkipElements(double const* const ber) const noexcept {
-					const BerSkipEntry& e0 = this->m_skipCache[0];
-					if (e0.ber == ber &&
-						#if LSB_DROPPING
-							e0.countStart == 0 &&
-						#endif
-						e0.bitDepth == this->GetBitDepth() &&
-						e0.mode == SkipMode::GeometricSkipNoAlways) {
-						return e0.elementsUntilNextFault;
+				inline uint64_t GetFastReadSkipElements(double const* const ber) noexcept {
+					#if LSB_DROPPING
+						if (this->HasLSBDropping()) {
+							return 0;
+						}
+					#endif
+					const size_t bitDepth = this->GetBitDepth();
+					for (size_t s = 0; s < kSkipCacheSlots; ++s) {
+						const BerSkipEntry& e = this->m_skipCache[s];
+						if (e.ber == ber &&
+							#if LSB_DROPPING
+								e.countStart == 0 &&
+							#endif
+							e.bitDepth == bitDepth &&
+							e.mode == SkipMode::GeometricSkipNoAlways) {
+							this->m_fastReadSlot = static_cast<uint8_t>(s);
+							return e.elementsUntilNextFault;
+						}
 					}
 					return 0;
 				}
 
 				inline void ConsumeFastReadSkip(const uint64_t consumedElems) noexcept {
 					g_injectionCalls += consumedElems;
-					this->m_skipCache[0].elementsUntilNextFault -= consumedElems;
+					this->m_skipCache[this->m_fastReadSlot].elementsUntilNextFault -= consumedElems;
 				}
 			#else
-				inline uint64_t GetFastReadSkipElements(const double ber) const noexcept {
+				inline uint64_t GetFastReadSkipElements(const double ber) noexcept {
+					#if LSB_DROPPING
+						if (this->HasLSBDropping()) {
+							return 0;
+						}
+					#endif
 					const size_t bitDepth = this->GetBitDepth();
-					const UniformSkipEntry& e0 = this->m_uniformSkipCache[0];
-					if (bitDepth > 0 && bitDepth <= 64 &&
-						e0.ber == ber &&
-						e0.useGeometric) {
-						return e0.bitsUntilNextFault / bitDepth;
+					if (bitDepth == 0 || bitDepth > 64) {
+						return 0;
+					}
+					for (size_t s = 0; s < kSkipCacheSlots; ++s) {
+						const UniformSkipEntry& e = this->m_uniformSkipCache[s];
+						if (e.ber == ber && e.useGeometric) {
+							this->m_fastReadSlot = static_cast<uint8_t>(s);
+							return e.bitsUntilNextFault / bitDepth;
+						}
 					}
 					return 0;
 				}
 
 				inline void ConsumeFastReadSkip(const uint64_t consumedElems) noexcept {
 					g_injectionCalls += consumedElems;
-					this->m_uniformSkipCache[0].bitsUntilNextFault -= consumedElems * this->GetBitDepth();
+					this->m_uniformSkipCache[this->m_fastReadSlot].bitsUntilNextFault -= consumedElems * this->GetBitDepth();
 				}
 			#endif
 		#endif

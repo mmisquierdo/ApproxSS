@@ -147,13 +147,13 @@ CustomInjector::FastRng64 CustomInjector::fastRng;
 CustomInjector::CustomInjector(const InjectionConfigurationReference& injectorCfg) : FaultInjector(injectorCfg) {}
 
 uint64_t CustomInjector::DrawGeometricSkip(const double invLogSurvival) noexcept {
-    // invLogSurvival < 0 and DrawNegExp() < 0 => strictly positive real value
-    const double d = CustomInjector::fastRng.DrawNegExp() * invLogSurvival;
-    constexpr double kMaxSafeSkip = 0x1.fffffffffffffp+63; // largest double strictly < 2^64
-    if (__builtin_expect(!(d < kMaxSafeSkip), 0)) {
-        return std::numeric_limits<uint64_t>::max();
-    }
-    return static_cast<uint64_t>(d);
+	// invLogSurvival < 0 and DrawNegExp() < 0 => strictly positive real value
+	const double d = CustomInjector::fastRng.DrawNegExp() * invLogSurvival;
+	constexpr double kMaxSafeSkip = 0x1.fffffffffffffp+63; // largest double strictly < 2^64
+	if (__builtin_expect(!(d < kMaxSafeSkip), 0)) {
+		return std::numeric_limits<uint64_t>::max();
+	}
+	return static_cast<uint64_t>(d);
 }
 
 void CustomInjector::ApplyFlipMask(
@@ -194,28 +194,28 @@ void CustomInjector::ApplyFlipMask(
 			break;
 		default: {
 			uint64_t m = flipMask;
-			do {
+			while (m != 0) {
 				const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
 				data[bit >> 3] ^= static_cast<uint8_t>(1u << (bit & 7u));
 				m &= (m - 1);
-			} while (m != 0);
+			}
 			break;
 		}
 	}
 
 	#if LOG_FAULTS
 		uint64_t m = flipMask;
-		do {
+		while (m != 0) {
 			const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
 			++injectedByBit[bit];
 			m &= (m - 1);
-		} while (m != 0);
+		}
 	#endif
 }
 
 #if MULTIPLE_BER_ELEMENT
 	CustomInjector::BerSkipEntry& CustomInjector::PopulateSkipEntrySlow(double const* const ber, const size_t countStart, const size_t bitDepth) noexcept {
-		// Prefer an unused slot before evicting round-robin
+		// Prefer an unused slot before evicting round-robin (avoiding the active hot slot)
 		size_t slot = this->m_nextEvictSlot;
 		for (size_t s = 0; s < kSkipCacheSlots; ++s) {
 			if (this->m_skipCache[s].ber == nullptr) {
@@ -224,8 +224,12 @@ void CustomInjector::ApplyFlipMask(
 			}
 		}
 		if (this->m_skipCache[slot].ber != nullptr) {
+			if (slot == this->m_hotSlot) {
+				slot = (slot + 1) % kSkipCacheSlots;
+			}
 			this->m_nextEvictSlot = static_cast<uint8_t>((slot + 1) % kSkipCacheSlots);
 		}
+		this->m_hotSlot = static_cast<uint8_t>(slot);
 
 		BerSkipEntry& entry          = this->m_skipCache[slot];
 		entry.ber                    = ber;
@@ -325,17 +329,17 @@ void CustomInjector::ApplyFlipMask(
 		}
 
 		const size_t countStart = lsbDropped;
-		#else
-			if (__builtin_expect(!CustomInjector::HasActiveBER(ber), 0)) {
-				return;
-			}
-			constexpr size_t countStart = 0;
-		#endif
+	#else
+		if (__builtin_expect(!CustomInjector::HasActiveBER(ber), 0)) {
+			return;
+		}
+		constexpr size_t countStart = 0;
+	#endif
 
 		const size_t bitDepth = this->GetBitDepth();
 		if (__builtin_expect(countStart >= bitDepth, 0)) {
 			#if LSB_DROPPING
-				return false;
+				return hasLSBDropping;
 			#else
 				return;
 			#endif
@@ -365,7 +369,7 @@ void CustomInjector::ApplyFlipMask(
 				}
 			}
 			#if LSB_DROPPING
-				return injected;
+				return injected || hasLSBDropping;
 			#else
 				return;
 			#endif
@@ -378,7 +382,7 @@ void CustomInjector::ApplyFlipMask(
 			if (__builtin_expect(entry.elementsUntilNextFault > 0, 1)) {
 				--entry.elementsUntilNextFault;
 				#if LSB_DROPPING
-					return false;
+					return hasLSBDropping;
 				#else
 					return;
 				#endif
@@ -441,27 +445,27 @@ void CustomInjector::ApplyFlipMask(
 					break;
 				default: {
 					uint64_t m = flipMask;
-					do {
+					while (m != 0) {
 						const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
 						data[bit >> 3] ^= static_cast<uint8_t>(1u << (bit & 7u));
 						m &= (m - 1);
-					} while (m != 0);
+					}
 					break;
 				}
 			}
 
 			#if LOG_FAULTS
 				uint64_t m = flipMask;
-				do {
+				while (m != 0) {
 					const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
 					++injectedByBit[bit];
 					m &= (m - 1);
-				} while (m != 0);
+				}
 			#endif
 		}
 
 		#if LSB_DROPPING
-			return flipMask != 0;
+			return (flipMask != 0) || hasLSBDropping;
 		#endif
 	}
 
@@ -475,7 +479,11 @@ void CustomInjector::ApplyFlipMask(
 	{
 		static_assert(CustomInjector::bitMask == 0b01 && BYTE_SIZE == 8, "Direct flipMask XOR assumes 1-bit mask and 8-bit bytes");
 
-		if (__builtin_expect(!CustomInjector::HasActiveBER(ber), 0)) {
+		if (__builtin_expect(
+				#if LSB_DROPPING
+					!this->HasLSBDropping() &&
+				#endif
+				!CustomInjector::HasActiveBER(ber), 0)) {
 			g_injectionCalls += numElements;
 			return;
 		}
@@ -486,7 +494,11 @@ void CustomInjector::ApplyFlipMask(
 			return;
 		}
 
-		if (__builtin_expect(bitDepth <= 64, 1)) {
+		if (__builtin_expect(
+				#if LSB_DROPPING
+					!this->HasLSBDropping() &&
+				#endif
+				bitDepth <= 64, 1)) {
 			BerSkipEntry& entry = this->GetOrInitSkipEntry(ber, 0, bitDepth);
 			if (__builtin_expect(entry.mode == SkipMode::GeometricSkipNoAlways, 1)) {
 				g_injectionCalls += numElements;
@@ -515,7 +527,7 @@ void CustomInjector::ApplyFlipMask(
 			}
 		}
 
-		// Rare fallback (bitDepth > 64, alwaysFlipMask != 0, DirectPerBit, AllDeterministic)
+		// Rare fallback (LSB_DROPPING, bitDepth > 64, alwaysFlipMask != 0, DirectPerBit, AllDeterministic)
 		for (size_t i = 0; i < numElements; ++i) {
 			this->InjectFault(
 				data + i * dataSize, ber, toBackup
@@ -523,7 +535,7 @@ void CustomInjector::ApplyFlipMask(
 		}
 	}
 #else
-	CustomInjector::UniformSkipEntry& CustomInjector::PopulateUniformSkipEntrySlow(const double ber) noexcept	{
+	CustomInjector::UniformSkipEntry& CustomInjector::PopulateUniformSkipEntrySlow(const double ber) noexcept {
 		size_t slot = this->m_nextEvictSlot;
 		for (size_t s = 0; s < kSkipCacheSlots; ++s) {
 			if (this->m_uniformSkipCache[s].ber < 0.0) {
@@ -532,8 +544,12 @@ void CustomInjector::ApplyFlipMask(
 			}
 		}
 		if (this->m_uniformSkipCache[slot].ber >= 0.0) {
+			if (slot == this->m_hotSlot) {
+				slot = (slot + 1) % kSkipCacheSlots;
+			}
 			this->m_nextEvictSlot = static_cast<uint8_t>((slot + 1) % kSkipCacheSlots);
 		}
+		this->m_hotSlot = static_cast<uint8_t>(slot);
 
 		UniformSkipEntry& entry = this->m_uniformSkipCache[slot];
 		entry.ber               = ber;
@@ -555,7 +571,7 @@ void CustomInjector::ApplyFlipMask(
 		return entry;
 	}
 
-	uint64_t CustomInjector::SampleUniformHits(UniformSkipEntry& entry, const size_t countStart, const size_t bitDepth) noexcept	{
+	uint64_t CustomInjector::SampleUniformHits(UniformSkipEntry& entry, const size_t countStart, const size_t bitDepth) noexcept {
 		uint64_t flipMask = 0;
 		size_t bitPos     = countStart + static_cast<size_t>(entry.bitsUntilNextFault);
 
@@ -603,7 +619,7 @@ void CustomInjector::ApplyFlipMask(
 		const size_t bitDepth = this->GetBitDepth();
 		if (__builtin_expect(countStart >= bitDepth, 0)) {
 			#if LSB_DROPPING
-				return false;
+				return hasLSBDropping;
 			#else
 				return;
 			#endif
@@ -665,7 +681,7 @@ void CustomInjector::ApplyFlipMask(
 			}
 
 			#if LSB_DROPPING
-				return injected;
+				return injected || hasLSBDropping;
 			#else
 				return;
 			#endif
@@ -685,7 +701,7 @@ void CustomInjector::ApplyFlipMask(
 				if (__builtin_expect(entry.bitsUntilNextFault >= numBits, 1)) {
 					entry.bitsUntilNextFault -= numBits;
 					#if LSB_DROPPING
-						return false;
+						return hasLSBDropping;
 					#else
 						return;
 					#endif
@@ -741,27 +757,27 @@ void CustomInjector::ApplyFlipMask(
 					break;
 				default: {
 					uint64_t m = flipMask;
-					do {
+					while (m != 0) {
 						const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
 						data[bit >> 3] ^= static_cast<uint8_t>(1u << (bit & 7u));
 						m &= (m - 1);
-					} while (m != 0);
+					}
 					break;
 				}
 			}
 
 			#if LOG_FAULTS
 				uint64_t m = flipMask;
-				do {
+				while (m != 0) {
 					const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
 					++injectedByBit[bit];
 					m &= (m - 1);
-				} while (m != 0);
+				}
 			#endif
 		}
 
 	#if LSB_DROPPING
-		return flipMask != 0;
+		return (flipMask != 0) || hasLSBDropping;
 	#endif
 	}
 
@@ -775,7 +791,11 @@ void CustomInjector::ApplyFlipMask(
 	{
 		static_assert(CustomInjector::bitMask == 0b01 && BYTE_SIZE == 8, "Direct flipMask XOR assumes 1-bit mask and 8-bit bytes");
 
-		if (__builtin_expect(!CustomInjector::HasActiveBER(ber) || ber <= 0.0, 0)) {
+		if (__builtin_expect(
+				#if LSB_DROPPING
+					!this->HasLSBDropping() &&
+				#endif
+				(!CustomInjector::HasActiveBER(ber) || ber <= 0.0), 0)) {
 			g_injectionCalls += numElements;
 			return;
 		}
@@ -786,7 +806,11 @@ void CustomInjector::ApplyFlipMask(
 			return;
 		}
 
-		if (__builtin_expect(bitDepth <= 64 && ber < 1.0, 1)) {
+		if (__builtin_expect(
+				#if LSB_DROPPING
+					!this->HasLSBDropping() &&
+				#endif
+				bitDepth <= 64 && ber < 1.0, 1)) {
 			UniformSkipEntry& entry = this->GetOrInitUniformSkipEntry(ber);
 			if (__builtin_expect(entry.useGeometric, 1)) {
 				g_injectionCalls += numElements;
@@ -818,7 +842,7 @@ void CustomInjector::ApplyFlipMask(
 			}
 		}
 
-		// Rare fallback (bitDepth > 64, ber >= 1.0, or high-BER direct bit path)
+		// Rare fallback (LSB_DROPPING, bitDepth > 64, ber >= 1.0, or high-BER direct bit path)
 		for (size_t i = 0; i < numElements; ++i) {
 			this->InjectFault(
 				data + i * dataSize, ber, toBackup

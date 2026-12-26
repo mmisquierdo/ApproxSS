@@ -217,8 +217,8 @@ namespace TargetInstrumentation {
 #if ENABLE_FAST_READ_SKIP
     namespace FastReadSkip {
 
-        static constexpr size_t kFastReadSlots = 2; // Try 2 first; drop to 1 if Pin still won't inline
-        static constexpr uint64_t kPreciseRefillWatermark = 64; // max SIMD access width in bytes //TODO: recheck this!!!!
+        static constexpr size_t   kFastReadSlots          = 2;
+        static constexpr uint64_t kPreciseRefillWatermark = 64;
 
         struct HotSlot {
             ADDRINT  base   = 0;
@@ -233,7 +233,7 @@ namespace TargetInstrumentation {
             bool     isPrecise      = false;
         };
 
-        alignas(64) inline HotSlot g_hot[kFastReadSlots];
+        alignas(64) inline HotSlot g_hot[kFastReadSlots]; // 2 x 24 B = 48 B (1 cache line)
         inline SlotMeta            g_meta[kFastReadSlots];
         inline size_t              g_nextVictim = 0;
 
@@ -253,11 +253,12 @@ namespace TargetInstrumentation {
                     const ADDRINT inSlot = off < slot.span;
                 #endif
                 const ADDRINT hit = inSlot & (slot.budget >= AccessSize);
-                slot.budget -= hit * AccessSize; // compiles to shift + sub (zero branches)
+                slot.budget -= hit * AccessSize;
                 anyHit |= hit;
             }
 
-            const ADDRINT inTarget = (TargetInstrumentation::IsInTargetRange(ea IF_COMMA_CAUTIOUS_RANGE_CHECK(AccessSize)) != 0);
+            const ADDRINT inTarget =
+                (TargetInstrumentation::IsInTargetRange(ea IF_COMMA_CAUTIOUS_RANGE_CHECK(AccessSize)) != 0);
 
             return inTarget & (anyHit ^ 1);
         }
@@ -280,7 +281,6 @@ namespace TargetInstrumentation {
             const uint64_t consumedBytes = g_meta[idx].startBytes - g_hot[idx].budget;
             const uint32_t shift         = g_meta[idx].dataSizeShift;
 
-            // 1. Disarm first
             g_hot[idx].span       = 0;
             g_hot[idx].budget     = 0;
             g_meta[idx].buffer    = nullptr;
@@ -291,7 +291,6 @@ namespace TargetInstrumentation {
             }
         }
 
-        // unconditional disarm, use before retiring/destroying a specific buffer
         inline void SyncAndDisarmBuffer(const BufferInterface* const target) {
             for (size_t i = 0; i < kFastReadSlots; ++i) {
                 if (g_meta[i].buffer == target) {
@@ -300,9 +299,6 @@ namespace TargetInstrumentation {
             }
         }
 
-        // Fast access-time sync (use in AccessHandler::CheckAndForward):
-        // - Always flushes & disarms approximate buffers (exact RNG / dirty state)
-        // - Leaves PreciseBuffer armed across scalar/write hits unless its 1 GiB budget is nearly spent
         inline void SyncAndDisarmForAccess(const BufferInterface* const buf) {
             for (size_t i = 0; i < kFastReadSlots; ++i) {
                 if (g_meta[i].buffer == buf) {
@@ -331,6 +327,9 @@ namespace TargetInstrumentation {
             if (span == 0 || elementsAvailable == 0) {
                 return;
             }
+            if (!isPrecise && dataSizeShift > 3) {
+                return; // Keep <8>/<16>/<32>/<64> safe from elements wider than 8 bytes
+            }
 
             constexpr uint64_t kMaxArmBytes = 1ULL << 30;
             const uint64_t maxElems         = kMaxArmBytes >> dataSizeShift;
@@ -340,6 +339,11 @@ namespace TargetInstrumentation {
             size_t idx = kFastReadSlots;
             for (size_t i = 0; i < kFastReadSlots; ++i) {
                 if (g_meta[i].buffer == buf) { idx = i; break; }
+            }
+            if (idx != kFastReadSlots && isPrecise &&
+                g_hot[idx].base == base && g_hot[idx].span == span &&
+                g_hot[idx].budget >= kPreciseRefillWatermark) {
+                return; // Already armed with plenty of budget
             }
             if (idx == kFastReadSlots) {
                 for (size_t i = 0; i < kFastReadSlots; ++i) {
@@ -351,7 +355,6 @@ namespace TargetInstrumentation {
                 g_nextVictim = (g_nextVictim + 1) % kFastReadSlots;
             }
 
-            // Defensive: never keep two overlapping ranges armed simultaneously
             for (size_t i = 0; i < kFastReadSlots; ++i) {
                 if (i != idx && g_meta[i].buffer != nullptr &&
                     base < (g_hot[i].base + g_hot[i].span) &&

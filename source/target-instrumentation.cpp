@@ -247,7 +247,7 @@ namespace TargetInstrumentation {
         #endif
     }
 
-    VOID Trace(TRACE trace, VOID* v) {
+VOID Trace(TRACE trace, VOID* v) {
 		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
 
 		const bool skipNonHeap     = g_skipNonHeapChecks;
@@ -256,6 +256,21 @@ namespace TargetInstrumentation {
 	#if !PIN_LOCKED
 		const ADDRINT traceVersion = TRACE_Version(trace);
 		const bool    isInactive   = (traceVersion == VERSION_INACTIVE);
+	#endif
+
+	#if ENABLE_FAST_READ_SKIP
+		const auto selectFastReadIf = [](const BOOL isSimd, const UINT32 size) -> AFUNPTR {
+			if (!isSimd) {
+				return nullptr;
+			}
+			switch (size) {
+				case 8:  return (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<8>;
+				case 16: return (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<16>;
+				case 32: return (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<32>;
+				case 64: return (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<64>;
+				default: return nullptr;
+			}
+		};
 	#endif
 
 		for (BBL bbl = TRACE_BblHead(trace); BBL_Valid(bbl); bbl = BBL_Next(bbl)) {
@@ -379,16 +394,7 @@ namespace TargetInstrumentation {
 								: (AFUNPTR)AccessHandler::HandleMemoryRead;
 
 						#if ENABLE_FAST_READ_SKIP
-							AFUNPTR fastIfFn = nullptr;
-							if (isSimd) {
-								switch (staticSize) {
-									case 8:  fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<8>;  break;
-									case 16: fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<16>; break;
-									case 32: fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<32>; break;
-									case 64: fastIfFn = (AFUNPTR)FastReadSkip::CheckOrFastSkipReadSIMD<64>; break;
-									default: break;
-								}
-							}
+							const AFUNPTR fastIfFn = selectFastReadIf(isSimd, staticSize);
 							if (fastIfFn != nullptr) {
 								INS_InsertIfCall(
 									ins, IPOINT_BEFORE, fastIfFn,
@@ -498,14 +504,26 @@ namespace TargetInstrumentation {
 									IARG_EXECUTING,
 									IARG_END);
 							} else {
-								INS_InsertIfPredicatedCall(
-									ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
-									IARG_FAST_ANALYSIS_CALL,
-									IARG_MEMORYOP_EA, memOp,
-								#if CAUTIOUS_RANGE_CHECK
-									IARG_MEMORYOP_SIZE, memOp,
-								#endif
-									IARG_END);
+							#if ENABLE_FAST_READ_SKIP
+								const AFUNPTR fastIfFn = selectFastReadIf(isSimd, staticSize);
+								if (fastIfFn != nullptr) {
+									INS_InsertIfPredicatedCall(
+										ins, IPOINT_BEFORE, fastIfFn,
+										IARG_FAST_ANALYSIS_CALL,
+										IARG_MEMORYOP_EA, memOp,
+										IARG_END);
+								} else
+							#endif
+								{
+									INS_InsertIfPredicatedCall(
+										ins, IPOINT_BEFORE, (AFUNPTR)IsInTargetRange,
+										IARG_FAST_ANALYSIS_CALL,
+										IARG_MEMORYOP_EA, memOp,
+									#if CAUTIOUS_RANGE_CHECK
+										IARG_MEMORYOP_SIZE, memOp,
+									#endif
+										IARG_END);
+								}
 							}
 
 							INS_InsertThenCall(
