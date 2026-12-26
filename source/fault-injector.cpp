@@ -142,18 +142,47 @@ FaultInjector::FaultInjector(const InjectionConfigurationReference& injectorCfg)
 	}
 #endif
 
+const CustomInjector::ZigguratExp1 CustomInjector::zigguratExp1;
 CustomInjector::FastRng64 CustomInjector::fastRng;
 
-CustomInjector::CustomInjector(const InjectionConfigurationReference& injectorCfg) : FaultInjector(injectorCfg) {}
-
-uint64_t CustomInjector::DrawGeometricSkip(const double invLogSurvival) noexcept {
-	// invLogSurvival < 0 and DrawNegExp() < 0 => strictly positive real value
-	const double d = CustomInjector::fastRng.DrawNegExp() * invLogSurvival;
-	constexpr double kMaxSafeSkip = 0x1.fffffffffffffp+63; // largest double strictly < 2^64
-	if (__builtin_expect(!(d < kMaxSafeSkip), 0)) {
-		return std::numeric_limits<uint64_t>::max();
+double CustomInjector::FastRng64::DrawExp1Slow(size_t idx, uint64_t u) noexcept {
+	const ZigguratExp1& z = CustomInjector::zigguratExp1;
+	while (true) {
+		if (idx == 0) {
+			return z.r - this->DrawNegExp();
+		}
+		const double x   = (static_cast<double>(static_cast<int64_t>(u)) + 0.5) * z.we[idx];
+		const double fLo = z.fe[idx - 1];
+		const double fHi = z.fe[idx];
+		if (fLo + this->NextDouble01() * (fHi - fLo) < std::exp(-x)) {
+			return x;
+		}
+		const uint64_t r = this->Next();
+		idx = static_cast<size_t>(r & 0xFFu);
+		u   = r >> 8;
+		if (u < z.ke[idx]) {
+			return (static_cast<double>(static_cast<int64_t>(u)) + 0.5) * z.we[idx];
+		}
 	}
-	return static_cast<uint64_t>(d);
+}
+
+CustomInjector::CustomInjector(const InjectionConfigurationReference& injectorCfg)
+	: FaultInjector(injectorCfg)
+	, m_cachedBitDepth(this->GetBitDepth())
+	#if LSB_DROPPING
+	, m_cachedHasLSBDropping(this->HasLSBDropping())
+	, m_cachedCountStart(m_cachedHasLSBDropping ? this->GetLSBDropped() : 0)
+	, m_cachedLsbDropMask(static_cast<uint8_t>(CustomInjector::bitDroppingMask << m_cachedCountStart))
+	#endif
+	, m_cachedCanFastBatch(!m_cachedHasLSBDropping && m_cachedBitDepth > 0 && m_cachedBitDepth <= 64)
+{
+	#if MULTIPLE_BER_ELEMENT
+		this->m_hotEntry      = this->m_skipCache.data();
+		this->m_fastReadEntry = this->m_skipCache.data();
+	#else
+		this->m_hotEntry      = this->m_uniformSkipCache.data();
+		this->m_fastReadEntry = this->m_uniformSkipCache.data();
+	#endif
 }
 
 void CustomInjector::ApplyFlipMask(
@@ -214,91 +243,263 @@ void CustomInjector::ApplyFlipMask(
 }
 
 #if MULTIPLE_BER_ELEMENT
-	CustomInjector::BerSkipEntry& CustomInjector::PopulateSkipEntrySlow(double const* const ber, const size_t countStart, const size_t bitDepth) noexcept {
-		// Prefer an unused slot before evicting round-robin (avoiding the active hot slot)
+	const CustomInjector::BerPlan* CustomInjector::GetOrCreatePlanSlow(
+		double const* const ber,
+		const size_t countStart,
+		const size_t bitDepth) noexcept
+	{
+		#if PIN_LOCKED
+			static std::atomic_flag s_planLock = ATOMIC_FLAG_INIT;
+			while (s_planLock.test_and_set(std::memory_order_acquire)) {}
+			struct Guard {
+				std::atomic_flag& f;
+				~Guard() noexcept { f.clear(std::memory_order_release); }
+			} lockGuard{s_planLock};
+		#endif
+
+		static std::vector<std::unique_ptr<BerPlan>> s_plans;
+
+		for (const std::unique_ptr<BerPlan>& existing : s_plans) {
+			if (existing->countStart != countStart || existing->bitDepth != bitDepth) {
+				continue;
+			}
+			bool match = true;
+			for (size_t k = countStart; k < bitDepth; ++k) {
+				if (existing->berValues[k] != ber[k]) {
+					match = false;
+					break;
+				}
+			}
+			if (match) {
+				return existing.get();
+			}
+		}
+
+		auto plan        = std::make_unique<BerPlan>();
+		plan->countStart = countStart;
+		plan->bitDepth   = bitDepth;
+
+		double s1          = 0.0; // P(>=1 flip in [k, bitDepth))
+		double s2          = 0.0; // P(>=2 flips in [k, bitDepth))
+		double logSurvival = 0.0;
+
+		for (size_t k = bitDepth; k-- > countStart;) {
+			const double p     = ber[k];
+			plan->berValues[k] = p;
+			if (p <= 0.0) {
+				plan->condProb1[k] = 0.0;
+				plan->condProb2[k] = 0.0;
+			} else if (p >= 1.0) {
+				plan->alwaysFlipMask |= (uint64_t{1} << k);
+				plan->condProb1[k]    = 0.0;
+				plan->condProb2[k]    = 0.0;
+			} else {
+				plan->activeRandomMask |= (uint64_t{1} << k);
+				const double newS2      = p * s1 + (1.0 - p) * s2;
+				const double newS1      = p + (1.0 - p) * s1;
+				plan->condProb1[k]      = p / newS1;
+				plan->condProb2[k]      = (newS2 > 0.0) ? ((p * s1) / newS2) : 0.0;
+				s1                      = newS1;
+				s2                      = newS2;
+				logSurvival            += std::log1p(-p);
+			}
+		}
+
+		if (plan->activeRandomMask == 0) {
+			plan->mode = SkipMode::AllDeterministic;
+		} else if (s1 < 0.25 && logSurvival < 0.0) {
+			plan->mode              = (plan->alwaysFlipMask == 0)
+				? SkipMode::GeometricSkipNoAlways
+				: SkipMode::GeometricSkipWithAlways;
+			plan->negInvLogSurvival = -1.0 / logSurvival;
+
+			const unsigned numActive = static_cast<unsigned>(__builtin_popcountll(plan->activeRandomMask));
+			if (numActive == 1) {
+				plan->singleActiveMask = plan->activeRandomMask;
+			} else {
+				// Build exact Walker/Vose Alias Table over single-bit flips + multi-bit sentinel
+				const bool hasMulti    = (s2 > 0.0);
+				const size_t nOutcomes = static_cast<size_t>(numActive) + (hasMulti ? 1u : 0u);
+				size_t K = 2;
+				while (K < nOutcomes) {
+					K <<= 1;
+				}
+				plan->aliasMask  = static_cast<uint32_t>(K - 1);
+				plan->aliasShift = static_cast<uint8_t>(__builtin_ctz(static_cast<unsigned>(K)));
+
+				double  probs[BerPlan::kMaxAliasBuckets]{};
+				uint8_t bits[BerPlan::kMaxAliasBuckets]{};
+
+				const double survival = std::exp(logSurvival);
+				size_t idx = 0;
+				uint64_t rem = plan->activeRandomMask;
+				while (rem != 0) {
+					const unsigned bit = static_cast<unsigned>(__builtin_ctzll(rem));
+					rem &= (rem - 1);
+					const double p = plan->berValues[bit];
+					probs[idx]     = (p / (1.0 - p)) * (survival / s1);
+					bits[idx]      = static_cast<uint8_t>(bit);
+					++idx;
+				}
+				if (hasMulti) {
+					probs[idx] = s2 / s1;
+					bits[idx]  = BerPlan::kMultiBitSentinel;
+					++idx;
+				}
+				for (size_t j = idx; j < K; ++j) {
+					probs[j] = 0.0;
+					bits[j]  = bits[0];
+				}
+
+				double sum = 0.0;
+				for (size_t j = 0; j < nOutcomes; ++j) {
+					sum += probs[j];
+				}
+				const double scaleK = static_cast<double>(K) / sum;
+
+				double scaled[BerPlan::kMaxAliasBuckets]{};
+				size_t smallStack[BerPlan::kMaxAliasBuckets]{};
+				size_t largeStack[BerPlan::kMaxAliasBuckets]{};
+				size_t smallTop = 0;
+				size_t largeTop = 0;
+
+				for (size_t j = 0; j < K; ++j) {
+					scaled[j] = probs[j] * scaleK;
+					if (scaled[j] < 1.0) {
+						smallStack[smallTop++] = j;
+					} else {
+						largeStack[largeTop++] = j;
+					}
+				}
+
+				double  bProb[BerPlan::kMaxAliasBuckets]{};
+				uint8_t bBitA[BerPlan::kMaxAliasBuckets]{};
+				uint8_t bBitB[BerPlan::kMaxAliasBuckets]{};
+
+				while (smallTop > 0 && largeTop > 0) {
+					const size_t l = smallStack[--smallTop];
+					const size_t g = largeStack[--largeTop];
+					bProb[l] = scaled[l];
+					bBitA[l] = bits[l];
+					bBitB[l] = bits[g];
+					scaled[g] = (scaled[g] + scaled[l]) - 1.0;
+					if (scaled[g] < 1.0) {
+						smallStack[smallTop++] = g;
+					} else {
+						largeStack[largeTop++] = g;
+					}
+				}
+				while (largeTop > 0) {
+					const size_t g = largeStack[--largeTop];
+					bProb[g] = 1.0;
+					bBitA[g] = bits[g];
+					bBitB[g] = bits[g];
+				}
+				while (smallTop > 0) {
+					const size_t l = smallStack[--smallTop];
+					bProb[l] = 1.0;
+					bBitA[l] = bits[l];
+					bBitB[l] = bits[l];
+				}
+
+				const double probScale = std::ldexp(1.0, 64 - static_cast<int>(plan->aliasShift));
+				for (size_t j = 0; j < K; ++j) {
+					plan->alias[j].bitA = bBitA[j];
+					plan->alias[j].bitB = bBitB[j];
+					if (bBitA[j] == bBitB[j] || bProb[j] >= 1.0) {
+						plan->alias[j].prob = std::numeric_limits<uint64_t>::max();
+					} else if (bProb[j] <= 0.0) {
+						plan->alias[j].prob = 0;
+					} else {
+						plan->alias[j].prob = static_cast<uint64_t>(bProb[j] * probScale);
+					}
+				}
+			}
+		} else {
+			plan->mode = SkipMode::DirectPerBit;
+		}
+
+		const BerPlan* const ptr = plan.get();
+		s_plans.push_back(std::move(plan));
+		return ptr;
+	}
+
+	CustomInjector::BerSkipSlot& CustomInjector::PopulateSkipSlotSlow(double const* const ber) noexcept {
+		// Prefer an unused slot before evicting round-robin (avoiding active hot/fast-read slots)
 		size_t slot = this->m_nextEvictSlot;
 		for (size_t s = 0; s < kSkipCacheSlots; ++s) {
-			if (this->m_skipCache[s].ber == nullptr) {
+			if (this->m_skipCache[s].plan == nullptr) {
 				slot = s;
 				break;
 			}
 		}
-		if (this->m_skipCache[slot].ber != nullptr) {
-			if (slot == this->m_hotSlot) {
+		if (this->m_skipCache[slot].plan != nullptr) {
+			while (&this->m_skipCache[slot] == this->m_hotEntry ||
+			       &this->m_skipCache[slot] == this->m_fastReadEntry) {
 				slot = (slot + 1) % kSkipCacheSlots;
 			}
 			this->m_nextEvictSlot = static_cast<uint8_t>((slot + 1) % kSkipCacheSlots);
 		}
-		this->m_hotSlot = static_cast<uint8_t>(slot);
 
-		BerSkipEntry& entry          = this->m_skipCache[slot];
-		entry.ber                    = ber;
-		entry.countStart             = countStart;
-		entry.bitDepth               = bitDepth;
-		entry.alwaysFlipMask         = 0;
-		entry.activeRandomMask       = 0;
-		entry.invLogSurvival         = 0.0;
-		entry.elementsUntilNextFault = 0;
+		const BerPlan* const plan = CustomInjector::GetOrCreatePlanSlow(ber, this->m_cachedCountStart, this->m_cachedBitDepth);
 
-		double suffixAny   = 0.0;
-		double logSurvival = 0.0;
-
-		// Backward recurrence keeps suffixAny = P(>=1 flip in [k, bitDepth)) exact for tiny BERs
-		for (size_t k = bitDepth; k-- > countStart;) {
-			const double p = ber[k];
-			if (p <= 0.0) {
-				entry.condProb[k] = 0.0;
-			} else if (p >= 1.0) {
-				entry.alwaysFlipMask |= (uint64_t{1} << k);
-				entry.condProb[k] = 0.0;
-			} else {
-				entry.activeRandomMask |= (uint64_t{1} << k);
-				suffixAny         = p + (1.0 - p) * suffixAny;
-				entry.condProb[k] = p / suffixAny;
-				logSurvival      += std::log1p(-p);
-			}
-		}
-
-		if (entry.activeRandomMask == 0) {
-			entry.mode = SkipMode::AllDeterministic;
-		} else if (suffixAny < 0.25 && logSurvival < 0.0) {
-			entry.mode = (entry.alwaysFlipMask == 0) ? SkipMode::GeometricSkipNoAlways : SkipMode::GeometricSkipWithAlways;
-			entry.invLogSurvival         = 1.0 / logSurvival;
-			entry.elementsUntilNextFault = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
-		} else {
-			entry.mode = SkipMode::DirectPerBit;
-		}
+		BerSkipSlot& entry   = this->m_skipCache[slot];
+		this->m_hotEntry     = &entry;
+		entry.ber            = ber;
+		entry.plan           = plan;
+		entry.mode           = plan->mode;
+		entry.canFastBatch   = (this->m_cachedCanFastBatch && plan->mode == SkipMode::GeometricSkipNoAlways) ? 1u : 0u;
+		entry.elementsUntilNextFault =
+			(plan->mode == SkipMode::GeometricSkipNoAlways || plan->mode == SkipMode::GeometricSkipWithAlways)
+				? CustomInjector::DrawGeometricSkipPos(plan->negInvLogSurvival)
+				: 0;
 
 		return entry;
 	}
 
-	uint64_t CustomInjector::SampleConditionalBits(const BerSkipEntry& entry, double const* const __restrict__ ber) noexcept {
+	uint64_t CustomInjector::SampleMultiBitSlow(const BerPlan& plan) noexcept {
 		uint64_t flipMask  = 0;
-		uint64_t remaining = entry.activeRandomMask;
+		uint64_t remaining = plan.activeRandomMask;
 
-		// Phase 1: Condition on >= 1 bit flipping (exact, zero rejection)
+		// Phase 0: Condition on >= 2 bits flipping (exact, zero rejection)
+		while (remaining != 0) {
+			const unsigned bit = static_cast<unsigned>(__builtin_ctzll(remaining));
+			remaining &= (remaining - 1);
+
+			if ((remaining & (remaining - 1)) == 0) {
+				// Only 1 bit left in remaining => both this bit and the last bit MUST flip
+				flipMask |= (uint64_t{1} << bit) | remaining;
+				return flipMask;
+			}
+
+			if (CustomInjector::fastRng.NextDouble01() < plan.condProb2[bit]) {
+				flipMask |= (uint64_t{1} << bit);
+				break;
+			}
+		}
+
+		// Phase 1: 1 bit flipped => condition on >= 1 more bit flipping
 		while (remaining != 0) {
 			const unsigned bit = static_cast<unsigned>(__builtin_ctzll(remaining));
 			remaining &= (remaining - 1);
 
 			if (remaining == 0) {
-				// Last active bit and nothing flipped yet -> flips with probability 1
 				flipMask |= (uint64_t{1} << bit);
 				return flipMask;
 			}
 
-			if (CustomInjector::fastRng.NextDouble01() < entry.condProb[bit]) {
+			if (CustomInjector::fastRng.NextDouble01() < plan.condProb1[bit]) {
 				flipMask |= (uint64_t{1} << bit);
 				break;
 			}
 		}
 
-		// Phase 2: Condition satisfied -> remaining active bits flip independently with ber[bit]
+		// Phase 2: >= 2 bits flipped => sample remaining bits independently
 		while (remaining != 0) {
 			const unsigned bit = static_cast<unsigned>(__builtin_ctzll(remaining));
 			remaining &= (remaining - 1);
 
-			if (CustomInjector::fastRng.NextDouble01() < ber[bit]) {
+			if (CustomInjector::fastRng.NextDouble01() < plan.berValues[bit]) {
 				flipMask |= (uint64_t{1} << bit);
 			}
 		}
@@ -306,40 +507,34 @@ void CustomInjector::ApplyFlipMask(
 		return flipMask;
 	}
 
-	IF_LSBDROPPED_ELSE(bool, void) CustomInjector::InjectFault(uint8_t* const __restrict__ data, double const* const __restrict__ ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit)){
+	IF_LSBDROPPED_ELSE(bool, void) CustomInjector::InjectFault(uint8_t* const __restrict__ data, double const* const __restrict__ ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit)) {
 		static_assert(CustomInjector::bitMask == 0b01 && BYTE_SIZE == 8, "Direct flipMask XOR assumes 1-bit mask and 8-bit bytes");
 
 		++g_injectionCalls;
 
 	#if LSB_DROPPING
-		const bool hasLSBDropping = this->HasLSBDropping();
-		const size_t lsbDropped   = this->GetLSBDropped();
-		bool isBackedUp           = false;
-
-		if (hasLSBDropping) {
+		bool isBackedUp = false;
+		if (this->m_cachedHasLSBDropping) {
 			if (toBackup) {
 				toBackup->BackupReadData(data, true);
 				isBackedUp = true;
 			}
-			data[0] &= static_cast<uint8_t>(CustomInjector::bitDroppingMask << lsbDropped);
+			data[0] &= this->m_cachedLsbDropMask;
 		}
 
 		if (!CustomInjector::HasActiveBER(ber)) {
-			return hasLSBDropping;
+			return this->m_cachedHasLSBDropping;
 		}
-
-		const size_t countStart = lsbDropped;
 	#else
 		if (__builtin_expect(!CustomInjector::HasActiveBER(ber), 0)) {
 			return;
 		}
-		constexpr size_t countStart = 0;
 	#endif
 
-		const size_t bitDepth = this->GetBitDepth();
-		if (__builtin_expect(countStart >= bitDepth, 0)) {
+		const size_t bitDepth = this->m_cachedBitDepth;
+		if (__builtin_expect(this->m_cachedCountStart >= bitDepth, 0)) {
 			#if LSB_DROPPING
-				return hasLSBDropping;
+				return this->m_cachedHasLSBDropping;
 			#else
 				return;
 			#endif
@@ -348,7 +543,7 @@ void CustomInjector::ApplyFlipMask(
 		// Rare fallback for elements wider than 64 bits (e.g. 80/128-bit types)
 		if (__builtin_expect(bitDepth > 64, 0)) {
 			bool injected = false;
-			for (size_t bitCount = countStart; bitCount < bitDepth; ++bitCount) {
+			for (size_t bitCount = this->m_cachedCountStart; bitCount < bitDepth; ++bitCount) {
 				const double p = ber[bitCount];
 				if (p > 0.0 && (p >= 1.0 || CustomInjector::fastRng.NextDouble01() < p)) {
 					if (toBackup
@@ -369,103 +564,59 @@ void CustomInjector::ApplyFlipMask(
 				}
 			}
 			#if LSB_DROPPING
-				return injected || hasLSBDropping;
+				return injected || this->m_cachedHasLSBDropping;
 			#else
 				return;
 			#endif
 		}
 
-		BerSkipEntry& entry = this->GetOrInitSkipEntry(ber, countStart, bitDepth);
-		uint64_t flipMask   = entry.alwaysFlipMask;
+		BerSkipSlot& entry  = this->GetOrInitSkipSlot(ber);
+		const BerPlan& plan = *entry.plan;
+		uint64_t flipMask   = plan.alwaysFlipMask;
 
 		if (__builtin_expect(entry.mode == SkipMode::GeometricSkipNoAlways, 1)) {
 			if (__builtin_expect(entry.elementsUntilNextFault > 0, 1)) {
 				--entry.elementsUntilNextFault;
 				#if LSB_DROPPING
-					return hasLSBDropping;
+					return this->m_cachedHasLSBDropping;
 				#else
 					return;
 				#endif
 			}
-			flipMask = CustomInjector::SampleConditionalBits(entry, ber);
-			entry.elementsUntilNextFault = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+			flipMask = CustomInjector::SampleConditionalBits(plan);
+			entry.elementsUntilNextFault = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
 		} else if (entry.mode == SkipMode::GeometricSkipWithAlways) {
 			if (__builtin_expect(entry.elementsUntilNextFault > 0, 1)) {
 				--entry.elementsUntilNextFault;
 			} else {
-				flipMask |= CustomInjector::SampleConditionalBits(entry, ber);
-				entry.elementsUntilNextFault = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+				flipMask |= CustomInjector::SampleConditionalBits(plan);
+				entry.elementsUntilNextFault = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
 			}
 		} else if (entry.mode == SkipMode::DirectPerBit) {
-			uint64_t remaining = entry.activeRandomMask;
+			uint64_t remaining = plan.activeRandomMask;
 			while (remaining != 0) {
 				const unsigned bit = static_cast<unsigned>(__builtin_ctzll(remaining));
 				remaining &= (remaining - 1);
-				if (CustomInjector::fastRng.NextDouble01() < ber[bit]) {
+				if (CustomInjector::fastRng.NextDouble01() < plan.berValues[bit]) {
 					flipMask |= (uint64_t{1} << bit);
 				}
 			}
 		}
 
 		if (__builtin_expect(flipMask != 0, 0)) {
-			#if LSB_DROPPING
-				if (toBackup && !isBackedUp) {
-					toBackup->BackupReadData(data);
-				}
-			#else
-				if (toBackup) {
-					toBackup->BackupReadData(data);
-				}
-			#endif
-
-			switch (__builtin_expect(bitDepth, 8)) {
-				case 64: {
-					uint64_t v;
-					std::memcpy(&v, data, sizeof(v));
-					v ^= flipMask;
-					std::memcpy(data, &v, sizeof(v));
-					break;
-				}
-				case 32: {
-					uint32_t v;
-					std::memcpy(&v, data, sizeof(v));
-					v ^= static_cast<uint32_t>(flipMask);
-					std::memcpy(data, &v, sizeof(v));
-					break;
-				}
-				case 16: {
-					uint16_t v;
-					std::memcpy(&v, data, sizeof(v));
-					v ^= static_cast<uint16_t>(flipMask);
-					std::memcpy(data, &v, sizeof(v));
-					break;
-				}
-				case 8:
-					data[0] ^= static_cast<uint8_t>(flipMask);
-					break;
-				default: {
-					uint64_t m = flipMask;
-					while (m != 0) {
-						const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
-						data[bit >> 3] ^= static_cast<uint8_t>(1u << (bit & 7u));
-						m &= (m - 1);
-					}
-					break;
-				}
-			}
-
-			#if LOG_FAULTS
-				uint64_t m = flipMask;
-				while (m != 0) {
-					const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
-					++injectedByBit[bit];
-					m &= (m - 1);
-				}
-			#endif
+			ApproximateBuffer* const backupTarget =
+				#if LSB_DROPPING
+					isBackedUp ? nullptr : toBackup;
+				#else
+					toBackup;
+				#endif
+			CustomInjector::ApplyFlipMask(
+				data, bitDepth, flipMask, backupTarget
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
 		}
 
 		#if LSB_DROPPING
-			return (flipMask != 0) || hasLSBDropping;
+			return (flipMask != 0) || this->m_cachedHasLSBDropping;
 		#endif
 	}
 
@@ -479,27 +630,19 @@ void CustomInjector::ApplyFlipMask(
 	{
 		static_assert(CustomInjector::bitMask == 0b01 && BYTE_SIZE == 8, "Direct flipMask XOR assumes 1-bit mask and 8-bit bytes");
 
-		if (__builtin_expect(
-				#if LSB_DROPPING
-					!this->HasLSBDropping() &&
-				#endif
-				!CustomInjector::HasActiveBER(ber), 0)) {
+		if (__builtin_expect(!this->m_cachedHasLSBDropping && !CustomInjector::HasActiveBER(ber), 0)) {
 			g_injectionCalls += numElements;
 			return;
 		}
 
-		const size_t bitDepth = this->GetBitDepth();
+		const size_t bitDepth = this->m_cachedBitDepth;
 		if (__builtin_expect(bitDepth == 0, 0)) {
 			g_injectionCalls += numElements;
 			return;
 		}
 
-		if (__builtin_expect(
-				#if LSB_DROPPING
-					!this->HasLSBDropping() &&
-				#endif
-				bitDepth <= 64, 1)) {
-			BerSkipEntry& entry = this->GetOrInitSkipEntry(ber, 0, bitDepth);
+		if (__builtin_expect(this->m_cachedCanFastBatch, 1)) {
+			BerSkipSlot& entry = this->GetOrInitSkipSlot(ber);
 			if (__builtin_expect(entry.mode == SkipMode::GeometricSkipNoAlways, 1)) {
 				g_injectionCalls += numElements;
 
@@ -508,14 +651,15 @@ void CustomInjector::ApplyFlipMask(
 					return;
 				}
 
+				const BerPlan& plan = *entry.plan;
 				size_t elem = static_cast<size_t>(entry.elementsUntilNextFault);
 				while (elem < numElements) {
-					const uint64_t flipMask = CustomInjector::SampleConditionalBits(entry, ber);
+					const uint64_t flipMask = CustomInjector::SampleConditionalBits(plan);
 					CustomInjector::ApplyFlipMask(
 						data + elem * dataSize, bitDepth, flipMask, toBackup
 						IF_COMMA_LOGGING_FAULTS(injectedByBit));
 
-					const uint64_t skip    = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+					const uint64_t skip    = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
 					const size_t remaining = numElements - elem - 1;
 					if (__builtin_expect(skip >= remaining, 1)) {
 						entry.elementsUntilNextFault = skip - remaining;
@@ -544,27 +688,28 @@ void CustomInjector::ApplyFlipMask(
 			}
 		}
 		if (this->m_uniformSkipCache[slot].ber >= 0.0) {
-			if (slot == this->m_hotSlot) {
+			while (&this->m_uniformSkipCache[slot] == this->m_hotEntry ||
+			       &this->m_uniformSkipCache[slot] == this->m_fastReadEntry) {
 				slot = (slot + 1) % kSkipCacheSlots;
 			}
 			this->m_nextEvictSlot = static_cast<uint8_t>((slot + 1) % kSkipCacheSlots);
 		}
-		this->m_hotSlot = static_cast<uint8_t>(slot);
 
 		UniformSkipEntry& entry = this->m_uniformSkipCache[slot];
+		this->m_hotEntry        = &entry;
 		entry.ber               = ber;
 
-		// Below 0.125, geometric skip beats per-bit integer draws; above it, integer compare wins.
 		if (ber < 0.125) {
 			entry.useGeometric       = true;
-			entry.invLogSurvival     = 1.0 / std::log1p(-ber);
-			entry.bitsUntilNextFault = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+			entry.canFastBatch       = this->m_cachedCanFastBatch ? 1u : 0u;
+			entry.negInvLogSurvival  = -1.0 / std::log1p(-ber);
+			entry.bitsUntilNextFault = CustomInjector::DrawGeometricSkipPos(entry.negInvLogSurvival);
 			entry.berThreshold       = 0;
 		} else {
 			entry.useGeometric       = false;
-			entry.invLogSurvival     = 0.0;
+			entry.canFastBatch       = 0u;
+			entry.negInvLogSurvival  = 0.0;
 			entry.bitsUntilNextFault = 0;
-			// Exact for every IEEE-754 double strictly < 1.0 (max is 0xFFFFFFFFFFFFF800ULL)
 			entry.berThreshold       = static_cast<uint64_t>(ber * 0x1.0p64);
 		}
 
@@ -577,7 +722,7 @@ void CustomInjector::ApplyFlipMask(
 
 		while (true) {
 			flipMask |= (uint64_t{1} << bitPos);
-			const uint64_t skip          = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+			const uint64_t skip          = CustomInjector::DrawGeometricSkipPos(entry.negInvLogSurvival);
 			const uint64_t remainingBits = bitDepth - bitPos - 1;
 			if (skip >= remainingBits) {
 				entry.bitsUntilNextFault = skip - remainingBits;
@@ -592,34 +737,29 @@ void CustomInjector::ApplyFlipMask(
 		++g_injectionCalls;
 
 	#if LSB_DROPPING
-		const bool hasLSBDropping = this->HasLSBDropping();
-		const size_t lsbDropped   = this->GetLSBDropped();
-		bool isBackedUp           = false;
-
-		if (hasLSBDropping) {
+		bool isBackedUp = false;
+		if (this->m_cachedHasLSBDropping) {
 			if (toBackup) {
 				toBackup->BackupReadData(data, true);
 				isBackedUp = true;
 			}
-			data[0] &= static_cast<uint8_t>(CustomInjector::bitDroppingMask << lsbDropped);
+			data[0] &= this->m_cachedLsbDropMask;
 		}
 
 		if (!CustomInjector::HasActiveBER(ber) || ber <= 0.0) {
-			return hasLSBDropping;
+			return this->m_cachedHasLSBDropping;
 		}
-
-		const size_t countStart = lsbDropped;
 	#else
 		if (__builtin_expect(!CustomInjector::HasActiveBER(ber) || ber <= 0.0, 0)) {
 			return;
 		}
-		constexpr size_t countStart = 0;
 	#endif
 
-		const size_t bitDepth = this->GetBitDepth();
+		const size_t bitDepth   = this->m_cachedBitDepth;
+		const size_t countStart = this->m_cachedCountStart;
 		if (__builtin_expect(countStart >= bitDepth, 0)) {
 			#if LSB_DROPPING
-				return hasLSBDropping;
+				return this->m_cachedHasLSBDropping;
 			#else
 				return;
 			#endif
@@ -660,7 +800,7 @@ void CustomInjector::ApplyFlipMask(
 						size_t bitPos = countStart + static_cast<size_t>(entry.bitsUntilNextFault);
 						while (true) {
 							flipBit(bitPos);
-							const uint64_t skip          = CustomInjector::DrawGeometricSkip(entry.invLogSurvival);
+							const uint64_t skip          = CustomInjector::DrawGeometricSkipPos(entry.negInvLogSurvival);
 							const uint64_t remainingBits = bitDepth - bitPos - 1;
 							if (skip >= remainingBits) {
 								entry.bitsUntilNextFault = skip - remainingBits;
@@ -681,7 +821,7 @@ void CustomInjector::ApplyFlipMask(
 			}
 
 			#if LSB_DROPPING
-				return injected || hasLSBDropping;
+				return injected || this->m_cachedHasLSBDropping;
 			#else
 				return;
 			#endif
@@ -701,14 +841,13 @@ void CustomInjector::ApplyFlipMask(
 				if (__builtin_expect(entry.bitsUntilNextFault >= numBits, 1)) {
 					entry.bitsUntilNextFault -= numBits;
 					#if LSB_DROPPING
-						return hasLSBDropping;
+						return this->m_cachedHasLSBDropping;
 					#else
 						return;
 					#endif
 				}
 				flipMask = CustomInjector::SampleUniformHits(entry, countStart, bitDepth);
 			} else {
-				// Keep RNG state in registers across the loop, single integer compare per bit
 				FastRng64 rng = CustomInjector::fastRng;
 				for (size_t bitCount = countStart; bitCount < bitDepth; ++bitCount) {
 					if (rng.Next() < entry.berThreshold) {
@@ -720,64 +859,19 @@ void CustomInjector::ApplyFlipMask(
 		}
 
 		if (__builtin_expect(flipMask != 0, 0)) {
-			#if LSB_DROPPING
-				if (toBackup && !isBackedUp) {
-					toBackup->BackupReadData(data);
-				}
-			#else
-				if (toBackup) {
-					toBackup->BackupReadData(data);
-				}
-			#endif
-
-			switch (__builtin_expect(bitDepth, 8)) {
-				case 64: {
-					uint64_t v;
-					std::memcpy(&v, data, sizeof(v));
-					v ^= flipMask;
-					std::memcpy(data, &v, sizeof(v));
-					break;
-				}
-				case 32: {
-					uint32_t v;
-					std::memcpy(&v, data, sizeof(v));
-					v ^= static_cast<uint32_t>(flipMask);
-					std::memcpy(data, &v, sizeof(v));
-					break;
-				}
-				case 16: {
-					uint16_t v;
-					std::memcpy(&v, data, sizeof(v));
-					v ^= static_cast<uint16_t>(flipMask);
-					std::memcpy(data, &v, sizeof(v));
-					break;
-				}
-				case 8:
-					data[0] ^= static_cast<uint8_t>(flipMask);
-					break;
-				default: {
-					uint64_t m = flipMask;
-					while (m != 0) {
-						const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
-						data[bit >> 3] ^= static_cast<uint8_t>(1u << (bit & 7u));
-						m &= (m - 1);
-					}
-					break;
-				}
-			}
-
-			#if LOG_FAULTS
-				uint64_t m = flipMask;
-				while (m != 0) {
-					const unsigned bit = static_cast<unsigned>(__builtin_ctzll(m));
-					++injectedByBit[bit];
-					m &= (m - 1);
-				}
-			#endif
+			ApproximateBuffer* const backupTarget =
+				#if LSB_DROPPING
+					isBackedUp ? nullptr : toBackup;
+				#else
+					toBackup;
+				#endif
+			CustomInjector::ApplyFlipMask(
+				data, bitDepth, flipMask, backupTarget
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
 		}
 
 	#if LSB_DROPPING
-		return (flipMask != 0) || hasLSBDropping;
+		return (flipMask != 0) || this->m_cachedHasLSBDropping;
 	#endif
 	}
 
@@ -791,26 +885,18 @@ void CustomInjector::ApplyFlipMask(
 	{
 		static_assert(CustomInjector::bitMask == 0b01 && BYTE_SIZE == 8, "Direct flipMask XOR assumes 1-bit mask and 8-bit bytes");
 
-		if (__builtin_expect(
-				#if LSB_DROPPING
-					!this->HasLSBDropping() &&
-				#endif
-				(!CustomInjector::HasActiveBER(ber) || ber <= 0.0), 0)) {
+		if (__builtin_expect(!this->m_cachedHasLSBDropping && (!CustomInjector::HasActiveBER(ber) || ber <= 0.0), 0)) {
 			g_injectionCalls += numElements;
 			return;
 		}
 
-		const size_t bitDepth = this->GetBitDepth();
+		const size_t bitDepth = this->m_cachedBitDepth;
 		if (__builtin_expect(bitDepth == 0, 0)) {
 			g_injectionCalls += numElements;
 			return;
 		}
 
-		if (__builtin_expect(
-				#if LSB_DROPPING
-					!this->HasLSBDropping() &&
-				#endif
-				bitDepth <= 64 && ber < 1.0, 1)) {
+		if (__builtin_expect(this->m_cachedCanFastBatch && ber < 1.0, 1)) {
 			UniformSkipEntry& entry = this->GetOrInitUniformSkipEntry(ber);
 			if (__builtin_expect(entry.useGeometric, 1)) {
 				g_injectionCalls += numElements;
@@ -842,14 +928,14 @@ void CustomInjector::ApplyFlipMask(
 			}
 		}
 
-		// Rare fallback (LSB_DROPPING, bitDepth > 64, ber >= 1.0, or high-BER direct bit path)
+		// Rare fallback (LSB_DROPPING, bitDepth > 64, ber >= 1.0, high BER direct loop)
 		for (size_t i = 0; i < numElements; ++i) {
 			this->InjectFault(
 				data + i * dataSize, ber, toBackup
 				IF_COMMA_LOGGING_FAULTS(injectedByBit));
 		}
 	}
-#endif // MULTIPLE_BER_ELEMENT
+#endif
 
 
 GranularFaultInjector::GranularFaultInjector(const InjectionConfigurationReference& injectorCfg) : FaultInjector(injectorCfg) {
