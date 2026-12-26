@@ -121,15 +121,6 @@ std::string InjectionConfigurationReference::BerToString(const double ber) const
 	return std::to_string(ber) + ";"; 
 }
 
-std::string InjectionConfigurationReference::BerToString(const MultiBer& ber) const {
-	std::stringstream s;
-	for (size_t i = 0; i < ber.count; ++i) {
-		s << " " << InjectionConfigurationReference::BerToString(ber.values[i]);
-	}
-
-	return s.str();
-}
-
 std::string InjectionConfigurationReference::toString(const std::string& lineStart /*= ""*/) const {
 	std::string s = "";
 	s += lineStart + "ConfigurationId: "	+ std::to_string(this->GetConfigurationId())	+ "\n";

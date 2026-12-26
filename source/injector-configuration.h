@@ -69,7 +69,6 @@ class InjectionConfigurationReference : public virtual InjectionConfigurationBas
 		std::string BerToString(const std::unique_ptr<double[]>& ber) const;
 		std::string BerToString(const std::pair<double, double>& ber) const;
 		std::string BerToString(const double ber) const;
-		std::string BerToString(const MultiBer& ber) const;
 		std::string toString(const std::string& lineStart = "") const;
 
 		ErrorType GetBer(const size_t errorCat) const;
