@@ -24,9 +24,6 @@ bool ApproximateBufferMapRecord::RetireBuffer(const bool giveAwayRecords) {
 		if (this->m_isActive == 0) { //failsafe against repeated retirements
 			this->ReverseAllReadErrors();
 			this->ApplyAllWriteErrors();
-			#if ENABLE_PASSIVE_INJECTION
-				this->ApplyAllPassiveErrors(); 
-			#endif
 
 			this->StoreCurrentPeriodLog();
 
@@ -212,9 +209,6 @@ void ApproximateBufferMapRecord::HandleMemoryWriteSIMD(const ADDRINT initialAddr
 
 	this->InvalidateRemainingRead(initialAddress, finalAddress);
 
-	#if ENABLE_PASSIVE_INJECTION 
-		this->UpdateLastAccessPeriod(initialAddress);
-	#endif
 	
 	if (shouldInject) {
 		PendingWrites::const_iterator hint = this->m_pendingWrites.lower_bound(initialAddress);
@@ -246,10 +240,6 @@ void ApproximateBufferMapRecord::HandleMemoryWriteSingleElementUnsafe(const ADDR
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Write, this->m_dataSizeInBytes);
 
 	this->InvalidateRemainingRead(accessedAddress);
-
-	#if ENABLE_PASSIVE_INJECTION
-		this->UpdateLastAccessPeriod(accessedAddress);
-	#endif
 
 	if (shouldInject) {
 		PendingWrites::const_iterator hint = this->m_pendingWrites.lower_bound(accessedAddress);
@@ -286,10 +276,6 @@ void ApproximateBufferMapRecord::HandleMemoryReadSIMD(const ADDRINT initialAddre
 	this->m_readHint = this->ReverseFaultyRead(initialAddress, finalAddress IF_COMMA_LSBDROPPED(false));
 
 	this->ApplyFaultyWrite(initialAddress, finalAddress);
-
-	#if ENABLE_PASSIVE_INJECTION
-		this->ApplyPassiveFault(initialAddress, finalAddress);
-	#endif
 
 	if (shouldInject) {	
 		#if LSB_DROPPING
@@ -346,10 +332,6 @@ void ApproximateBufferMapRecord::HandleMemoryReadSingleElementUnsafe(const ADDRI
 	this->m_readHint = this->ReverseFaultyRead(accessedAddress IF_COMMA_LSBDROPPED(false));
 
 	this->ApplyFaultyWrite(accessedAddress);
-
-	#if ENABLE_PASSIVE_INJECTION
-		this->ApplyPassiveFault(accessedAddress);
-	#endif
 
 	if (shouldInject) {
 		if (this->m_readHint != this->m_remainingReads.cbegin()) {	

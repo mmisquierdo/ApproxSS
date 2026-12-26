@@ -104,11 +104,6 @@ namespace BorrowedMemory {
         using WriteSupportRecordPool = SlabPool<WriteSupportRecord, false>;
         extern WriteSupportRecordPool g_writeSupportRecordPool;
     #endif
-
-    #if ENABLE_PASSIVE_INJECTION
-        using LastAccessPeriodPool = SlabPool<int64_t, false>;
-        extern LastAccessPeriodPool g_lastAccessPeriodPool;
-    #endif
 }
 
 class ApproximateBufferArrayRecord final : public ApproximateBuffer {

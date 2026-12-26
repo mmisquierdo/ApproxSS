@@ -39,24 +39,6 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 			FaultInjector m_faultInjector;
 		#endif
 
-		#if ENABLE_PASSIVE_INJECTION
-			std::unique_ptr<int64_t[]> m_lastAccessPeriod;
-			size_t m_lastAccessPeriodCapacity = 0;
-			void UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize);
-			void UpdateLastAccessPeriod(const ADDRINT accessedAddress);
-			void UpdateLastAccessPeriod(const size_t elementIndex);	
-
-			void ApplyPassiveFault(const size_t elementIndex, const ADDRINT accessedAddress);
-			void ApplyPassiveFault(const ADDRINT initialAddress, const ADDRINT finalAddress);
-			void ApplyPassiveFault(const ADDRINT accessedAddress);
-			void ApplyAllPassiveErrors();
-
-			#if LOG_FAULTS
-				uint64_t* GetPassiveErrorsLogFromIterator(const BufferLogs<false>::const_iterator& it) const;
-				void AdvanceBufferLogIterator(BufferLogs<false>::const_iterator& it) const;
-			#endif
-		#endif
-
 		virtual void InitializeRecordsAndBackups(const int64_t period);
 		virtual void GiveAwayRecordsAndBackups(const bool giveAway);
 
