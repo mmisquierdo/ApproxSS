@@ -1,14 +1,10 @@
 #include "injector-configuration.h"
 
 ErrorType InjectionConfigurationBase::GetZeroBerValue() {
-	#if DISTANCE_BASED_FAULT_INJECTOR
-		return {0, 0};
+	#if MULTIPLE_BER_ELEMENT
+		return nullptr;
 	#else
-		#if MULTIPLE_BER_ELEMENT
-			return nullptr;
-		#else
-			return 0;
-		#endif
+		return 0;
 	#endif
 }
 

@@ -105,7 +105,7 @@ namespace BorrowedMemory {
         extern WriteSupportRecordPool g_writeSupportRecordPool;
     #endif
 
-    #if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
+    #if ENABLE_PASSIVE_INJECTION
         using LastAccessPeriodPool = SlabPool<int64_t, false>;
         extern LastAccessPeriodPool g_lastAccessPeriodPool;
     #endif
@@ -147,14 +147,12 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 		void ProcessWrittenMemoryElement(InjectionRecord* const records, const size_t elementIndex, const uint8_t newStatus, const bool shouldInject);
 		uint8_t ProcessReadMemoryElement(InjectionRecord* const records, const size_t elementIndex, const ADDRINT accessedAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
 
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			void InjectReadMemoryElement(const ADDRINT accessedAddress, const ErrorType readBer
-				#if LSB_DROPPING
-					, const uint8_t currentErrorStatus
-					, const bool hasLSBDropping
-				#endif
-				IF_COMMA_LOGGING_FAULTS(ErrorCountsByBitType errorCountsByBit));
-		#endif
+		void InjectReadMemoryElement(const ADDRINT accessedAddress, const ErrorType readBer
+			#if LSB_DROPPING
+				, const uint8_t currentErrorStatus
+				, const bool hasLSBDropping
+			#endif
+			IF_COMMA_LOGGING_FAULTS(ErrorCountsByBitType errorCountsByBit));
 
 		void HandleMemoryReadSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
 		void HandleMemoryWriteSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));

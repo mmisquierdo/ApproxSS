@@ -496,39 +496,6 @@ class GranularFaultInjector : public FaultInjector {
 		void InjectFault(uint8_t* const data, const double ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
 };
 
-#if DISTANCE_BASED_FAULT_INJECTOR
-	class DistanceBasedInjectorRecord {
-		public:
-			std::normal_distribution<double> m_errorDistanceDistribution;
-			int64_t m_nextErrorDistance; //in bytes
-			size_t m_injectionBit;
-
-			DistanceBasedInjectorRecord(); //TODO: fix this gambiarra
-			DistanceBasedInjectorRecord(const std::pair<double, double>& meanAndDev, const size_t dataSizeInBytes, const size_t bitDepth);
-
-			bool IsEnabled() const;
-
-			int64_t GenerateNewNextErrorDistance();
-			void UpdateErrorDistanceAndInjectionBit(const size_t dataSizeInBytes, const size_t bitDepth);
-	};
-
-	class DistanceBasedFaultInjector : public FaultInjector {
-		protected:
-			const size_t m_dataSizeInBytes;
-
-			std::array<DistanceBasedInjectorRecord, 					ErrorCategory::Size> m_record;
-
-		public:
-			
-			DistanceBasedFaultInjector(const InjectionConfigurationReference& injectorCfg, const size_t dataSizeInBytes);
-
-			DistanceBasedInjectorRecord* GetInjectorRecord(const size_t errorCat);
-
-			void InjectFault(uint8_t* data, DistanceBasedInjectorRecord& injectorRecord, ssize_t accessSizeInBytes, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)); 
-			void InjectFault(uint8_t* data, const size_t errorCat, const ssize_t accessSizeInBytes, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
-	};
-#endif
-
 #include "approximate-buffer.h" //tendo que fazer isso pra resolver um bug na compilacao
 
 #endif /*FAULT_INJECTOR_H*/

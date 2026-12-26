@@ -14,17 +14,12 @@
 
 extern int64_t g_currentPeriod;
 
-#if DISTANCE_BASED_FAULT_INJECTOR
-	typedef std::pair<double, double> ErrorType; //<mean, std-dev>
-	typedef std::pair<double, double> ErrorTypeStore; //<mean, std-dev>
+#if MULTIPLE_BER_ELEMENT
+	typedef double* ErrorType;
+	typedef std::unique_ptr<double[]> ErrorTypeStore;
 #else
-	#if MULTIPLE_BER_ELEMENT
-		typedef double* ErrorType;
-		typedef std::unique_ptr<double[]> ErrorTypeStore;
-	#else
-		typedef double ErrorType;
-		typedef double ErrorTypeStore;
-	#endif
+	typedef double ErrorType;
+	typedef double ErrorTypeStore;
 #endif
 
 class InjectionConfigurationReference;

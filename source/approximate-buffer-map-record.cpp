@@ -74,11 +74,7 @@ ADDRINT ApproximateBufferMapRecord::GetWriteAddressFromIterator(const PendingWri
 
 //MUST LOCK
 auto ApproximateBufferMapRecord::GetWriteBerFromIterator(const PendingWrites::const_iterator& it) {
-	#if !DISTANCE_BASED_FAULT_INJECTOR
-		return this->m_faultInjector.GetBer(ErrorCategory::Write);
-	#else
-		return this->m_faultInjector.GetInjectorRecord(ErrorCategory::Write);
-	#endif
+	return this->m_faultInjector.GetBer(ErrorCategory::Write);
 }
 
 #if LOG_FAULTS
@@ -93,11 +89,7 @@ PendingWrites::const_iterator ApproximateBufferMapRecord::ApplyFaultyWrite(const
 	const ADDRINT address = ApproximateBufferMapRecord::GetWriteAddressFromIterator(it);
 	const auto ber = ApproximateBufferMapRecord::GetWriteBerFromIterator(it); 
 
-	#if !DISTANCE_BASED_FAULT_INJECTOR
-		this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(address), ber, nullptr IF_COMMA_LOGGING_FAULTS(ApproximateBufferMapRecord::GetWriteErrorsLogFromIterator(it)));
-	#else
-		this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(address), *ber, static_cast<ssize_t>(this->m_dataSizeInBytes), nullptr IF_COMMA_LOGGING_FAULTS(ApproximateBufferMapRecord::GetWriteErrorsLogFromIterator(it)));
-	#endif
+	this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(address), ber, nullptr IF_COMMA_LOGGING_FAULTS(ApproximateBufferMapRecord::GetWriteErrorsLogFromIterator(it)));
 
 	return this->m_pendingWrites.erase(it);
 }
@@ -220,7 +212,7 @@ void ApproximateBufferMapRecord::HandleMemoryWriteSIMD(const ADDRINT initialAddr
 
 	this->InvalidateRemainingRead(initialAddress, finalAddress);
 
-	#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR 
+	#if ENABLE_PASSIVE_INJECTION 
 		this->UpdateLastAccessPeriod(initialAddress);
 	#endif
 	
@@ -255,7 +247,7 @@ void ApproximateBufferMapRecord::HandleMemoryWriteSingleElementUnsafe(const ADDR
 
 	this->InvalidateRemainingRead(accessedAddress);
 
-	#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
+	#if ENABLE_PASSIVE_INJECTION
 		this->UpdateLastAccessPeriod(accessedAddress);
 	#endif
 
@@ -295,32 +287,22 @@ void ApproximateBufferMapRecord::HandleMemoryReadSIMD(const ADDRINT initialAddre
 
 	this->ApplyFaultyWrite(initialAddress, finalAddress);
 
-	#if !DISTANCE_BASED_FAULT_INJECTOR && ENABLE_PASSIVE_INJECTION
+	#if ENABLE_PASSIVE_INJECTION
 		this->ApplyPassiveFault(initialAddress, finalAddress);
 	#endif
 
 	if (shouldInject) {	
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			#if LSB_DROPPING
-			 	if (this->m_faultInjector.HasLSBDropping()) {
-					this->m_readHint = this->m_remainingReads.lower_bound(initialAddress); //maybe faster than just decreasing the readHint
+		#if LSB_DROPPING
+			if (this->m_faultInjector.HasLSBDropping()) {
+				this->m_readHint = this->m_remainingReads.lower_bound(initialAddress); //maybe faster than just decreasing the readHint
 
-					for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes) {
-						const bool isBackedUp = this->IsBackedUp(currentAddress);
-						
-						//updated in InjectFault -> BackupReadData
-						this->m_readHint->second.first = !this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(currentAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), (!isBackedUp ? this : nullptr) IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-					}
-			 	} else {
-					if (this->m_readHint != this->m_remainingReads.cbegin()) {
-						this->m_readHint--;
-					}
-
-					for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes) {
-						this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(currentAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-					}
+				for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes) {
+					const bool isBackedUp = this->IsBackedUp(currentAddress);
+					
+					//updated in InjectFault -> BackupReadData
+					this->m_readHint->second.first = !this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(currentAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), (!isBackedUp ? this : nullptr) IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 				}
-			#else
+			} else {
 				if (this->m_readHint != this->m_remainingReads.cbegin()) {
 					this->m_readHint--;
 				}
@@ -328,13 +310,15 @@ void ApproximateBufferMapRecord::HandleMemoryReadSIMD(const ADDRINT initialAddre
 				for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes) {
 					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(currentAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 				}
-			#endif
+			}
 		#else
-			if (this->m_readHint != this->m_remainingReads.cbegin()) {	
+			if (this->m_readHint != this->m_remainingReads.cbegin()) {
 				this->m_readHint--;
 			}
 
-			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(initialAddress), ErrorCategory::Read, static_cast<ssize_t>(accessSize), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes) {
+				this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(currentAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			}
 		#endif
 	}
 }
@@ -363,7 +347,7 @@ void ApproximateBufferMapRecord::HandleMemoryReadSingleElementUnsafe(const ADDRI
 
 	this->ApplyFaultyWrite(accessedAddress);
 
-	#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
+	#if ENABLE_PASSIVE_INJECTION
 		this->ApplyPassiveFault(accessedAddress);
 	#endif
 
@@ -371,21 +355,17 @@ void ApproximateBufferMapRecord::HandleMemoryReadSingleElementUnsafe(const ADDRI
 		if (this->m_readHint != this->m_remainingReads.cbegin()) {	
 			this->m_readHint--;
 		}	
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			#if LSB_DROPPING
-				if (this->m_faultInjector.HasLSBDropping()) {
-					const bool isBackedUp = this->IsBackedUp(accessedAddress);
-					
-					//updated in InjectFault -> BackupReadData
-					this->m_readHint->second.first = !this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), (!isBackedUp ? this : nullptr) IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-				} else {
-					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-				}
-			#else
+		#if LSB_DROPPING
+			if (this->m_faultInjector.HasLSBDropping()) {
+				const bool isBackedUp = this->IsBackedUp(accessedAddress);
+				
+				//updated in InjectFault -> BackupReadData
+				this->m_readHint->second.first = !this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), (!isBackedUp ? this : nullptr) IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			} else {
 				this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
-			#endif
+			}
 		#else
-			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ErrorCategory::Read, static_cast<ssize_t>(this->m_dataSizeInBytes), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
+			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), this->m_faultInjector.GetBer(ErrorCategory::Read), this IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read)));
 		#endif
 	}
 }

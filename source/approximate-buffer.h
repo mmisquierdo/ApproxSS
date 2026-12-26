@@ -31,9 +31,7 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 		//uint64_t m_creationPeriod;
 		//PIN_LOCK m_bufferLock;
 
-		#if DISTANCE_BASED_FAULT_INJECTOR
-			DistanceBasedFaultInjector m_faultInjector;
-		#elif GRANULAR_FAULT_INJECTOR
+		#if GRANULAR_FAULT_INJECTOR
 			GranularFaultInjector m_faultInjector;
 		#elif CUSTOM_FAULT_INJECTOR
 			CustomInjector m_faultInjector;
@@ -42,15 +40,11 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 		#endif
 
 		#if ENABLE_PASSIVE_INJECTION
-			#if !DISTANCE_BASED_FAULT_INJECTOR
-				std::unique_ptr<int64_t[]> m_lastAccessPeriod;
-            	size_t m_lastAccessPeriodCapacity = 0;
-				void UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize);
-				void UpdateLastAccessPeriod(const ADDRINT accessedAddress);
-				void UpdateLastAccessPeriod(const size_t elementIndex);
-			#else
-				int64_t m_lastPassiveInjectionPeriod; 
-			#endif
+			std::unique_ptr<int64_t[]> m_lastAccessPeriod;
+			size_t m_lastAccessPeriodCapacity = 0;
+			void UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize);
+			void UpdateLastAccessPeriod(const ADDRINT accessedAddress);
+			void UpdateLastAccessPeriod(const size_t elementIndex);	
 
 			void ApplyPassiveFault(const size_t elementIndex, const ADDRINT accessedAddress);
 			void ApplyPassiveFault(const ADDRINT initialAddress, const ADDRINT finalAddress);

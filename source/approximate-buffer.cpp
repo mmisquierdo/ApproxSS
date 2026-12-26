@@ -6,11 +6,7 @@ ApproximateBuffer::ApproximateBuffer(const ADDRINT start_address, const ADDRINT 
 
 	m_minimumReadBackupSize(static_cast<size_t>(std::ceil(static_cast<double>(injectorCfg.GetBitDepth()) / static_cast<double>(BYTE_SIZE)))),
 
-	#if DISTANCE_BASED_FAULT_INJECTOR
-		m_faultInjector(injectorCfg, dataSizeInBytes)
-	#else
-		m_faultInjector(injectorCfg)
-	#endif
+	m_faultInjector(injectorCfg)
 {
 	ApproximateBuffer::InitializeRecordsAndBackups(creationPeriod);
 }
@@ -18,26 +14,22 @@ ApproximateBuffer::ApproximateBuffer(const ADDRINT start_address, const ADDRINT 
 //MUST LOCK
 void ApproximateBuffer::InitializeRecordsAndBackups(const int64_t period) {
 	#if ENABLE_PASSIVE_INJECTION
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			using namespace BorrowedMemory;
-			this->m_lastAccessPeriod = BorrowedMemory::g_lastAccessPeriodPool.Acquire(this->GetNumberOfElements(), this->m_lastAccessPeriodCapacity);
-			
-			#if CAUTIOUS_LASTACCESSPERIOD_TAKEOVER
-				std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
-			#else
-				if (this->m_lastAccessPeriod[0] != period && this->m_lastAccessPeriod[this->GetNumberOfElements()-1] != period) { // should be safe enough 
-					std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
-				}
-			#endif
+		using namespace BorrowedMemory;
+		this->m_lastAccessPeriod = BorrowedMemory::g_lastAccessPeriodPool.Acquire(this->GetNumberOfElements(), this->m_lastAccessPeriodCapacity);
+		
+		#if CAUTIOUS_LASTACCESSPERIOD_TAKEOVER
+			std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
 		#else
-			this->m_lastPassiveInjectionPeriod = period;
+			if (this->m_lastAccessPeriod[0] != period && this->m_lastAccessPeriod[this->GetNumberOfElements()-1] != period) { // should be safe enough 
+				std::fill_n(this->m_lastAccessPeriod.get(), this->GetNumberOfElements(), period);
+			}
 		#endif
 	#endif
 }
 
 //MUST LOCK
 void ApproximateBuffer::GiveAwayRecordsAndBackups(const bool giveAwayRecords) {
-	#if ENABLE_PASSIVE_INJECTION && !DISTANCE_BASED_FAULT_INJECTOR
+	#if ENABLE_PASSIVE_INJECTION
 		if (giveAwayRecords) {
 			BorrowedMemory::g_lastAccessPeriodPool.Release(std::move(this->m_lastAccessPeriod), this->m_lastAccessPeriodCapacity);
 		} else {
@@ -73,7 +65,7 @@ size_t ApproximateBuffer::GetBitDepth() const {
 
 //WAS LOCKED
 void ApproximateBuffer::NextPeriod(const int64_t period) {
-	#if ENABLE_PASSIVE_INJECTION && DISTANCE_BASED_FAULT_INJECTOR 
+	#if ENABLE_PASSIVE_INJECTION 
 		if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
 			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(this->m_initialAddress), ErrorCategory::Passive, this->GetSoftwareBufferSSizeInBytes(), nullptr IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Passive)));
 			this->m_lastPassiveInjectionPeriod = period;
@@ -123,83 +115,71 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 		}
 	#endif
 
-	#if !DISTANCE_BASED_FAULT_INJECTOR
-		//MUST LOCK
-		void ApproximateBuffer::UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize) {
-			const size_t initialElementIndex = this->GetIndexFromAddress(initialAddress);
-			const size_t elementCount = accessSize / this->m_dataSizeInBytes;
+	//MUST LOCK
+	void ApproximateBuffer::UpdateLastAccessPeriod(const ADDRINT initialAddress, const uint32_t accessSize) {
+		const size_t initialElementIndex = this->GetIndexFromAddress(initialAddress);
+		const size_t elementCount = accessSize / this->m_dataSizeInBytes;
 
-			std::fill_n(&m_lastAccessPeriod[initialElementIndex], elementCount, this->GetCurrentPassiveBerMarker());
-		}
+		std::fill_n(&m_lastAccessPeriod[initialElementIndex], elementCount, this->GetCurrentPassiveBerMarker());
+	}
 
-		//MUST LOCK
-		void ApproximateBuffer::UpdateLastAccessPeriod(const ADDRINT accessedAddress) {
-			const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
-			this->UpdateLastAccessPeriod(elementIndex);
-		}
+	//MUST LOCK
+	void ApproximateBuffer::UpdateLastAccessPeriod(const ADDRINT accessedAddress) {
+		const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
+		this->UpdateLastAccessPeriod(elementIndex);
+	}
 
-		//MUST LOCK
-		void ApproximateBuffer::UpdateLastAccessPeriod(const size_t elementIndex) {
-			this->m_lastAccessPeriod[elementIndex] = this->GetCurrentPassiveBerMarker();
-		}
-	#endif
+	//MUST LOCK
+	void ApproximateBuffer::UpdateLastAccessPeriod(const size_t elementIndex) {
+		this->m_lastAccessPeriod[elementIndex] = this->GetCurrentPassiveBerMarker();
+	}
 
 	//MUST LOCK
 	void ApproximateBuffer::ApplyAllPassiveErrors() {
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			this->ApplyPassiveFault(this->m_initialAddress, this->m_finalAddress);
-		#else
-			if (this->GetCurrentPassiveBerMarker() != this->m_lastPassiveInjectionPeriod) {
-				if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
-					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(this->m_initialAddress), ErrorCategory::Passive, this->GetSoftwareBufferSSizeInBytes(), nullptr IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Passive)));
-					this->m_lastPassiveInjectionPeriod = g_currentPeriod;
-				}
-			}
-		#endif
+		this->ApplyPassiveFault(this->m_initialAddress, this->m_finalAddress);
 	}
 
-	#if !DISTANCE_BASED_FAULT_INJECTOR
-		//MUST LOCK
-		void ApproximateBuffer::ApplyPassiveFault(const ADDRINT initialAddress, const ADDRINT finalAddress) {
-			if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
-				size_t elementIndex = this->GetIndexFromAddress(initialAddress);
+	//MUST LOCK
+	void ApproximateBuffer::ApplyPassiveFault(const ADDRINT initialAddress, const ADDRINT finalAddress) {
+		if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
+			size_t elementIndex = this->GetIndexFromAddress(initialAddress);
 
-				for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes, ++elementIndex) {					
-					this->ApplyPassiveFault(elementIndex, currentAddress);
-				}
+			for (ADDRINT currentAddress = initialAddress; currentAddress < finalAddress; currentAddress += this->m_dataSizeInBytes, ++elementIndex) {					
+				this->ApplyPassiveFault(elementIndex, currentAddress);
 			}
 		}
+	}
 
-		//MUST LOCK
-		void ApproximateBuffer::ApplyPassiveFault(const ADDRINT accessedAddress) {
-			if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
-				const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
-				this->ApplyPassiveFault(elementIndex, accessedAddress);
-			}
+	//MUST LOCK
+	void ApproximateBuffer::ApplyPassiveFault(const ADDRINT accessedAddress) {
+		if (this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
+			const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
+			this->ApplyPassiveFault(elementIndex, accessedAddress);
 		}
+	}
 
-		//MUST LOCK
-		void ApproximateBuffer::ApplyPassiveFault(const size_t elementIndex, const ADDRINT accessedAddress) {
-			const int64_t currentMarker = this->GetCurrentPassiveBerMarker();
-			
-			int64_t& initialMarker = this->m_lastAccessPeriod[elementIndex];
+	//MUST LOCK
+	void ApproximateBuffer::ApplyPassiveFault(const size_t elementIndex, const ADDRINT accessedAddress) {
+		const int64_t currentMarker = this->GetCurrentPassiveBerMarker();
+		
+		int64_t& initialMarker = this->m_lastAccessPeriod[elementIndex];
 
+		#if LOG_FAULTS
+			BufferLogs<false>::const_iterator it = this->m_bufferLogs.find(initialMarker);
+		#endif
+
+		for (/**/; initialMarker < currentMarker; ++initialMarker) {
 			#if LOG_FAULTS
-				BufferLogs<false>::const_iterator it = this->m_bufferLogs.find(initialMarker);
+				this->AdvanceBufferLogIterator(it);
+				uint64_t* const passiveErrorCount = this->GetPassiveErrorsLogFromIterator(it);
 			#endif
 
-			for (/**/; initialMarker < currentMarker; ++initialMarker) {
-				#if LOG_FAULTS
-					this->AdvanceBufferLogIterator(it);
-					uint64_t* const passiveErrorCount = this->GetPassiveErrorsLogFromIterator(it);
-				#endif
+			const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive);
 
-				const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive);
-
-				if (ber) {
-					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(passiveErrorCount));
-				}
+			if (ber) {
+				this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(passiveErrorCount));
 			}
 		}
-	#endif
+	}
+
 #endif

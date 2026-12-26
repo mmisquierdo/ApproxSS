@@ -46,9 +46,7 @@ namespace PintoolOutput {
 
 		std::cout << "APPROXSS CONFIGURATIONS:" << std::endl;
 		std::cout << "\tFault Injector: " <<
-		#if DISTANCE_BASED_FAULT_INJECTOR
-			"Distance-Based"
-		#elif GRANULAR_FAULT_INJECTOR
+		#if GRANULAR_FAULT_INJECTOR
 			"Granular"
 		#else
 			"Default"
