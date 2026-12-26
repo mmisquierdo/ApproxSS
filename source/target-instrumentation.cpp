@@ -49,25 +49,18 @@ namespace TargetInstrumentation {
 		#if PIN_LOCKED
 			BOOL        passThreadId;
 		#endif
-		#if NARROW_ACCESS_INSTRUMENTATION
-			BOOL        enableAccess;
-		#endif
 	};
 
 	static std::vector<MarkerRange> g_markerRanges; //likely not worth it to use std::map, too few ranges; also, appearantly not easily safe to try and use ApproxSS range as a whole
 
 	static const MarkerHook kMarkerHooks[] = {
-		{ "start_level",              (AFUNPTR)PintoolControl::start_level,              1 IF_COMMA_PIN_LOCKED(TRUE)  IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-		{ "end_level",                (AFUNPTR)PintoolControl::end_level,                0 IF_COMMA_PIN_LOCKED(TRUE)  IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-		{ "add_approx",               (AFUNPTR)PintoolControl::add_approx,               6 IF_COMMA_PIN_LOCKED(TRUE)  IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-		{ "remove_approx",            (AFUNPTR)PintoolControl::remove_approx,            3 IF_COMMA_PIN_LOCKED(TRUE)  IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-		{ "next_period",              (AFUNPTR)PintoolControl::next_period,              2 IF_COMMA_PIN_LOCKED(FALSE) IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-		{ "enable_global_injection",  (AFUNPTR)PintoolControl::enable_global_injection,  0 IF_COMMA_PIN_LOCKED(TRUE)  IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-		{ "disable_global_injection", (AFUNPTR)PintoolControl::disable_global_injection, 0 IF_COMMA_PIN_LOCKED(TRUE)  IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-	#if NARROW_ACCESS_INSTRUMENTATION
-		{ "disable_access_instrumentation", (AFUNPTR)PintoolControl::disable_access_instrumentation, 0 IF_COMMA_PIN_LOCKED(FALSE) IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(FALSE) },
-		{ "enable_access_instrumentation",  nullptr,                                                 0 IF_COMMA_PIN_LOCKED(FALSE) IF_COMMA_NARROW_ACCESS_INSTRUMENTATION(TRUE)  },
-	#endif
+		{ "start_level",              (AFUNPTR)PintoolControl::start_level,              1 IF_COMMA_PIN_LOCKED(TRUE) },
+		{ "end_level",                (AFUNPTR)PintoolControl::end_level,                0 IF_COMMA_PIN_LOCKED(TRUE) },
+		{ "add_approx",               (AFUNPTR)PintoolControl::add_approx,               6 IF_COMMA_PIN_LOCKED(TRUE) },
+		{ "remove_approx",            (AFUNPTR)PintoolControl::remove_approx,            3 IF_COMMA_PIN_LOCKED(TRUE) },
+		{ "next_period",              (AFUNPTR)PintoolControl::next_period,              2 IF_COMMA_PIN_LOCKED(FALSE)},
+		{ "enable_global_injection",  (AFUNPTR)PintoolControl::enable_global_injection,  0 IF_COMMA_PIN_LOCKED(TRUE) },
+		{ "disable_global_injection", (AFUNPTR)PintoolControl::disable_global_injection, 0 IF_COMMA_PIN_LOCKED(TRUE) },
 	};
 
     static VOID RecordMarkerRange(const RTN rtn
@@ -195,8 +188,6 @@ namespace TargetInstrumentation {
 				IARGLIST_Free(args);
 			}
 
-			SET_ACCESS_INSTRUMENTATION_STATUS(NARROW_ACCESS_INSTRUMENTATION && hook.enableAccess)
-
 			return;
 		}
 	}
@@ -248,8 +239,6 @@ namespace TargetInstrumentation {
     }
 
 VOID Trace(TRACE trace, VOID* v) {
-		ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
-
 		const bool skipNonHeap     = g_skipNonHeapChecks;
 		const bool disableWritInst = g_disableALLWriteInstrumentation;
 		const bool countOverallMem = !g_disableOverallMemCount;

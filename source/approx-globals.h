@@ -42,16 +42,6 @@
     #endif
 #endif
 
-// --- Macros ---
-#if NARROW_ACCESS_INSTRUMENTATION
-    extern bool IsInstrumentationActive;
-    #define ASSERT_ACCESS_INSTRUMENTATION_ACTIVE() if (!IsInstrumentationActive) return; 
-    #define SET_ACCESS_INSTRUMENTATION_STATUS(stat) IsInstrumentationActive = stat;
-#else
-    #define ASSERT_ACCESS_INSTRUMENTATION_ACTIVE()
-    #define SET_ACCESS_INSTRUMENTATION_STATUS(stat)
-#endif
-
 // --- Extern Globals (Declarations Only) ---
 //extern std::vector<int64_t> g_levels;
 //extern int64_t g_sequenceHash;

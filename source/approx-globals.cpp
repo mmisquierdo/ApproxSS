@@ -23,9 +23,5 @@ AccessLayerTrie g_accessLayerTrie;
     TLS_KEY g_tlsKey = INVALID_TLS_KEY;
 #endif
 
-#if NARROW_ACCESS_INSTRUMENTATION
-    bool IsInstrumentationActive = false;
-#endif
-
 InjectorConfigurationMap g_injectorConfigurations;
 ConsumptionProfileMap g_consumptionProfiles;

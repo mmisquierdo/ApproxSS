@@ -15,7 +15,6 @@ namespace PintoolControl {
 
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId));
     VOID disable_global_injection(IF_PIN_LOCKED(const THREADID threadId));
-    VOID disable_access_instrumentation();
     VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level);
     VOID end_level(IF_PIN_LOCKED(const THREADID threadId));
     VOID next_period(const bool isLinearIncrement, const int64_t orNewSetValue);

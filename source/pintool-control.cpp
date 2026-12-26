@@ -61,11 +61,7 @@ namespace PintoolControl {
         tdata.m_injectionEnabled = false;
     }
 
-    VOID disable_access_instrumentation() {
-        SET_ACCESS_INSTRUMENTATION_STATUS(false)
-    }
-
-   VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level) {
+    VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level) {
         #if ENABLE_FAST_READ_SKIP
             FastReadSkip::SyncAndDisarmAll();
         #endif
