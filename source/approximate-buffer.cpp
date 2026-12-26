@@ -182,42 +182,24 @@ const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurat
 		void ApproximateBuffer::ApplyPassiveFault(const size_t elementIndex, const ADDRINT accessedAddress) {
 			const int64_t currentMarker = this->GetCurrentPassiveBerMarker();
 			
-			#if OVERCHARGE_BER
-				int64_t& initialMarker = this->m_lastAccessPeriod[elementIndex];
-				
-				if (currentMarker > initialMarker) {
-					const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive, initialMarker, currentMarker);
+			int64_t& initialMarker = this->m_lastAccessPeriod[elementIndex];
 
-					if (ber) {
-						#if OVERCHARGE_FLIP_BACK
-							this->m_faultInjector.InjectFaultOvercharged(reinterpret_cast<uint8_t*>(accessedAddress));
-						#else
-							this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr);
-						#endif
-					}
+			#if LOG_FAULTS
+				BufferLogs<false>::const_iterator it = this->m_bufferLogs.find(initialMarker);
+			#endif
 
-					initialMarker = currentMarker;
-				}
-			#else
-				int64_t& initialMarker = this->m_lastAccessPeriod[elementIndex];
-
+			for (/**/; initialMarker < currentMarker; ++initialMarker) {
 				#if LOG_FAULTS
-					BufferLogs<false>::const_iterator it = this->m_bufferLogs.find(initialMarker);
+					this->AdvanceBufferLogIterator(it);
+					uint64_t* const passiveErrorCount = this->GetPassiveErrorsLogFromIterator(it);
 				#endif
 
-				for (/**/; initialMarker < currentMarker; ++initialMarker) {
-					#if LOG_FAULTS
-						this->AdvanceBufferLogIterator(it);
-						uint64_t* const passiveErrorCount = this->GetPassiveErrorsLogFromIterator(it);
-					#endif
+				const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive);
 
-					const auto& ber = this->m_faultInjector.GetBer(ErrorCategory::Passive);
-
-					if (ber) {
-						this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(passiveErrorCount));
-					}
+				if (ber) {
+					this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(passiveErrorCount));
 				}
-			#endif
+			}
 		}
 	#endif
 #endif

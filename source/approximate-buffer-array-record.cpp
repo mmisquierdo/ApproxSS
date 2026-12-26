@@ -338,22 +338,11 @@ auto ApproximateBufferArrayRecord::GetWriteBer(const size_t elementIndex) {
 void ApproximateBufferArrayRecord::ApplyWriteFault(const size_t elementIndex, const ADDRINT accessedAddress) {
 	auto ber = this->GetWriteBer(elementIndex);
 
-	#if OVERCHARGE_BER 
-		ber += this->m_faultInjector.GetBer(ErrorCategory::Passive, this->m_lastAccessPeriod[elementIndex], this->GetCurrentPassiveBerMarker());
-		this->m_lastAccessPeriod[elementIndex] = this->GetCurrentPassiveBerMarker();
-
-		#if OVERCHARGE_FLIP_BACK
-			this->m_faultInjector.InjectFaultOvercharged(reinterpret_cast<uint8_t*>(accessedAddress), ber);
-		#else
-			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr);
-		#endif
+	#if !DISTANCE_BASED_FAULT_INJECTOR
+		this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
 	#else
-		#if !DISTANCE_BASED_FAULT_INJECTOR
-			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), ber, nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
-		#else
-			//USING THE DISTANCE_BASED_FAULT_INJECTOR THE ERRORS ARE INSERTED EVERY NEXTPERIOD() OR RETIREBUFFER()
-			this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), *ber, static_cast<ssize_t>(this->m_dataSizeInBytes), nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
-		#endif
+		//USING THE DISTANCE_BASED_FAULT_INJECTOR THE ERRORS ARE INSERTED EVERY NEXTPERIOD() OR RETIREBUFFER()
+		this->m_faultInjector.InjectFault(reinterpret_cast<uint8_t*>(accessedAddress), *ber, static_cast<ssize_t>(this->m_dataSizeInBytes), nullptr IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
 	#endif
 }
 

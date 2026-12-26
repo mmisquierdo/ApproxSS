@@ -110,38 +110,6 @@ FaultInjector::FaultInjector(const InjectionConfigurationReference& injectorCfg)
 	}
 #endif
 
-#if OVERCHARGE_FLIP_BACK
-	void FaultInjector::InjectFaultOvercharged(uint8_t* const __restrict__ data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
-		++g_injectionCalls;
-
-		#if LOG_FAULTS
-			const uint64_t times = static_cast<uint64_t>(std::floor(ber));
-			for (size_t i = 0; i < this->GetBitDepth(); ++i) {
-				injectedByBit[i] += times;
-			}
-		#endif
-
-		ber = std::fmod(ber, 2);
-
-		if (ber >= 1) {			
-			for (ssize_t toFlip = static_cast<ssize_t>(this->GetBitDepth()); toFlip > 0; toFlip -= BYTE_SIZE) {
-				const uint8_t faultMask = static_cast<uint8_t>((0x01 << (static_cast<size_t>(toFlip) % BYTE_SIZE)) - 1);
-				const size_t index = (this->GetBitDepth() - static_cast<size_t>(toFlip)) / BYTE_SIZE;
-
-				data[index] ^= faultMask;
-			}			
-			
-			ber -= 1;
-
-			if (ber == 0) {
-				return;
-			}
-		}
-
-		this->InjectFault(data, ber, nullptr IF_COMMA_LOGGING_FAULTS(injectedByBit));
-	}
-#endif
-
 const CustomInjector::ZigguratExp1 CustomInjector::zigguratExp1;
 CustomInjector::FastRng64 CustomInjector::fastRng;
 
@@ -961,26 +929,6 @@ void GranularFaultInjector::InjectFault(uint8_t* const data, const double ber, A
 		#endif
 	}
 }
-
-#if OVERCHARGE_FLIP_BACK
-	void GranularFaultInjector::InjectFaultOvercharged(uint8_t* const __restrict__ data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit)) {
-		++g_injectionCalls;
-
-		for (/**/; ber * static_cast<double>(this->GetBitDepth()) > 1; --ber) {
-			const size_t instanceIndex = m_instanceDistribution(FaultInjector::generator[0]);
-			const uint8_t faultMask = FaultInjector::bitMask << (instanceIndex % BYTE_SIZE);
-
-			data[instanceIndex/BYTE_SIZE] ^= faultMask;
-
-			#if LOG_FAULTS
-				++injectedByBit[instanceIndex];
-			#endif
-		}
-
-		this->InjectFault(data, ber, nullptr IF_COMMA_LOGGING_FAULTS(injectedByBit));
-	}
-#endif
-
 
 #if DISTANCE_BASED_FAULT_INJECTOR
 	DistanceBasedInjectorRecord::DistanceBasedInjectorRecord(){}

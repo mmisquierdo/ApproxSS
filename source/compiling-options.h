@@ -41,14 +41,6 @@ constexpr size_t BYTE_SIZE = 8;
 	#define ENABLE_PASSIVE_INJECTION false
 #endif
 
-#ifndef OVERCHARGE_BER
-	#define OVERCHARGE_BER (ENABLE_PASSIVE_INJECTION && !MULTIPLE_BER_ELEMENT && !DISTANCE_BASED_FAULT_INJECTOR && !LOG_FAULTS && false)
-#endif
-
-#ifndef OVERCHARGE_FLIP_BACK
-	#define OVERCHARGE_FLIP_BACK (OVERCHARGE_BER && false)
-#endif
-
 #ifndef LOG_FAULTS
 	#define LOG_FAULTS false
 #endif

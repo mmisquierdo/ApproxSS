@@ -40,9 +40,6 @@ class FaultInjector : public InjectionConfigurationLocal {
 			ApproximateBuffer* const toBackup
 			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
 
-		#if OVERCHARGE_FLIP_BACK
-			void InjectFaultOvercharged(uint8_t* const data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
-		#endif
 };
 
 class CustomInjector : public FaultInjector {
@@ -497,10 +494,6 @@ class GranularFaultInjector : public FaultInjector {
 		GranularFaultInjector(const InjectionConfigurationReference& injectorCfg);
 
 		void InjectFault(uint8_t* const data, const double ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
-
-		#if OVERCHARGE_FLIP_BACK
-			void InjectFaultOvercharged(uint8_t* const data, double ber IF_COMMA_LOGGING_FAULTS(uint64_t* const injectedByBit));
-		#endif
 };
 
 #if DISTANCE_BASED_FAULT_INJECTOR

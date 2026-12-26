@@ -96,10 +96,6 @@ class InjectionConfigurationLocal : public virtual InjectionConfigurationBase {
 		ErrorType GetBer(const size_t errorCat) const;
 
 		const InjectionConfigurationReference& GetReferenceConfiguration() const;
-
-		#if OVERCHARGE_BER 
-			double GetBer(size_t errorCat, uint64_t pastIndex, const uint64_t currentIndex) const;
-		#endif
 };
 
 typedef std::map<int64_t, const std::unique_ptr<const InjectionConfigurationReference>> InjectorConfigurationMap; 

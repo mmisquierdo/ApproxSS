@@ -213,10 +213,3 @@ const InjectionConfigurationReference& InjectionConfigurationLocal::GetReference
 
 	return *(it->second.get());
 }
-
-#if OVERCHARGE_BER
-	double InjectionConfigurationLocal::GetBer(const size_t errorCat, uint64_t pastIndex, const uint64_t currentIndex) const {
-		const uint64_t markerDif = currentIndex - pastIndex;
-		return this->GetBer(errorCat) * static_cast<double>(markerDif);
-	}
-#endif
