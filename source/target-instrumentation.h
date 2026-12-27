@@ -127,6 +127,99 @@ namespace TargetInstrumentation {
         end   = r.End();
     }
 
+   namespace detail {
+        struct AddrRange {
+            ADDRINT start;
+            ADDRINT end;
+        };
+
+        static inline void PackRangesIntoSlots(AddrRange* const ranges,
+                                               const size_t count,
+                                               const bool alreadySorted,
+                                               TargetBounds& next) noexcept {
+            constexpr size_t kSlots = static_cast<size_t>(TARGET_RANGE_SLOTS);
+            if (count == 0 || kSlots == 0) {
+                return;
+            }
+
+            // 1. Sort by start address unless collection observed monotonic order
+            if (!alreadySorted) {
+                std::sort(ranges, ranges + count,
+                          [](const AddrRange& a, const AddrRange& b) noexcept {
+                              return a.start < b.start;
+                          });
+            }
+
+            // 2. Merge overlapping or adjacent ranges into strictly disjoint intervals
+            size_t merged = 0;
+            for (size_t i = 1; i < count; ++i) {
+                if (ranges[i].start <= ranges[merged].end) {
+                    if (ranges[i].end > ranges[merged].end) {
+                        ranges[merged].end = ranges[i].end;
+                    }
+                } else {
+                    ranges[++merged] = ranges[i];
+                }
+            }
+            const size_t mergedCount = merged + 1;
+
+            // 3. If filtering/merging fit within TARGET_RANGE_SLOTS, emit with zero gap
+            if (mergedCount <= kSlots) {
+                for (size_t i = 0; i < mergedCount; ++i) {
+                    next.slots[i] = MakeTargetSlot(ranges[i].start, ranges[i].end);
+                }
+                return;
+            }
+
+            if constexpr (kSlots <= 1) {
+                if constexpr (kSlots == 1) {
+                    next.slots[0] = MakeTargetSlot(ranges[0].start, ranges[mergedCount - 1].end);
+                }
+                return;
+            }
+
+            // 4. Leave the (kSlots - 1) largest gaps open to minimize total bridged gap
+            struct GapSplit {
+                ADDRINT gap;
+                size_t  splitAfter; // Split between ranges[splitAfter] and ranges[splitAfter + 1]
+            };
+
+            constexpr size_t kNumSplits = (kSlots > 1) ? (kSlots - 1) : 1;
+            GapSplit topGaps[kNumSplits];
+            size_t heapSize = 0;
+
+            auto minHeapCmp = [](const GapSplit& a, const GapSplit& b) noexcept {
+                return a.gap > b.gap; // Smallest kept gap sits at topGaps[0]
+            };
+
+            for (size_t i = 0; i + 1 < mergedCount; ++i) {
+                const ADDRINT gap = ranges[i + 1].start - ranges[i].end;
+                if (heapSize < kNumSplits) {
+                    topGaps[heapSize++] = GapSplit{ gap, i };
+                    std::push_heap(topGaps, topGaps + heapSize, minHeapCmp);
+                } else if (gap > topGaps[0].gap) {
+                    std::pop_heap(topGaps, topGaps + heapSize, minHeapCmp);
+                    topGaps[heapSize - 1] = GapSplit{ gap, i };
+                    std::push_heap(topGaps, topGaps + heapSize, minHeapCmp);
+                }
+            }
+
+            // 5. Order split indices ascending and emit disjoint, address-ordered slots
+            std::sort(topGaps, topGaps + kNumSplits,
+                      [](const GapSplit& a, const GapSplit& b) noexcept {
+                          return a.splitAfter < b.splitAfter;
+                      });
+
+            size_t groupStart = 0;
+            for (size_t s = 0; s < kNumSplits; ++s) {
+                const size_t groupEnd = topGaps[s].splitAfter;
+                next.slots[s] = MakeTargetSlot(ranges[groupStart].start, ranges[groupEnd].end);
+                groupStart = groupEnd + 1;
+            }
+            next.slots[kNumSplits] = MakeTargetSlot(ranges[groupStart].start, ranges[mergedCount - 1].end);
+        }
+    } // namespace detail
+
     inline void UpdateTargetBounds(const ThreadControl& mainThread) noexcept {
         TargetBounds next{};
 
@@ -134,9 +227,9 @@ namespace TargetInstrumentation {
             const auto& bufs = mainThread.m_activeBuffers;
             const size_t n   = bufs.size();
 
-            #if VECTOR_LOOKUP
-                if (__builtin_expect(n <= TARGET_RANGE_SLOTS, 1)) {
-                    size_t out = 0;
+            if (__builtin_expect(n <= TARGET_RANGE_SLOTS, 1)) {
+                size_t out = 0;
+                #if VECTOR_LOOKUP
                     for (size_t i = 0; i < n; ++i) {
                         ADDRINT b, e;
                         RangeToStartEnd(bufs[i].range, b, e);
@@ -144,31 +237,7 @@ namespace TargetInstrumentation {
                             next.slots[out++] = MakeTargetSlot(b, e);
                         }
                     }
-                    g_targetBounds = next;
-                    return;
-                }
-
-                ADDRINT minBase = ~static_cast<ADDRINT>(0);
-                ADDRINT maxEnd  = 0;
-                for (const ActiveBufferEntry& entry : bufs) {
-                    ADDRINT b, e;
-                    RangeToStartEnd(entry.range, b, e);
-                    if (e <= b) {
-                        continue;
-                    }
-                    if (b < minBase) {
-                        minBase = b;
-                    }
-                    if (e > maxEnd) {
-                        maxEnd = e;
-                    }
-                }
-                if (minBase < maxEnd) {
-                    next.slots[0] = MakeTargetSlot(minBase, maxEnd);
-                }
-            #else
-                if (__builtin_expect(n <= TARGET_RANGE_SLOTS, 1)) {
-                    size_t out = 0;
+                #else
                     for (const auto& kv : bufs) {
                         const ADDRINT b = kv.second->initial();
                         const ADDRINT e = kv.second->final();
@@ -176,18 +245,48 @@ namespace TargetInstrumentation {
                             next.slots[out++] = MakeTargetSlot(b, e);
                         }
                     }
-                    g_targetBounds = next;
+                #endif
+                g_targetBounds = next;
+                return;
+            }
+
+            constexpr size_t kSlots = static_cast<size_t>(TARGET_RANGE_SLOTS);
+            if constexpr (kSlots == 0) {
+                g_targetBounds = next;
+                return;
+            }
+
+            constexpr size_t kStackCap = 64;
+            detail::AddrRange stackRanges[kStackCap];
+            std::unique_ptr<detail::AddrRange[]> heapRanges;
+            detail::AddrRange* ranges = nullptr;
+
+            if constexpr (kSlots > 1) {
+                if (n <= kStackCap) {
+                    ranges = stackRanges;
+                } else {
+                    heapRanges.reset(new (std::nothrow) detail::AddrRange[n]);
+                    ranges = heapRanges.get();
+                }
+            }
+
+            size_t  count         = 0;
+            bool    alreadySorted = true;
+            ADDRINT prevStart     = 0;
+            ADDRINT minBase       = ~static_cast<ADDRINT>(0);
+            ADDRINT maxEnd        = 0;
+
+            auto collect = [&](const ADDRINT b, const ADDRINT e) noexcept {
+                if (e <= b) {
                     return;
                 }
-
-                ADDRINT minBase = ~static_cast<ADDRINT>(0);
-                ADDRINT maxEnd  = 0;
-                for (const auto& kv : bufs) {
-                    const ADDRINT b = kv.second->initial();
-                    const ADDRINT e = kv.second->final();
-                    if (e <= b) {
-                        continue;
+                if (ranges != nullptr) {
+                    if (count > 0 && b < prevStart) {
+                        alreadySorted = false;
                     }
+                    prevStart       = b;
+                    ranges[count++] = detail::AddrRange{ b, e };
+                } else {
                     if (b < minBase) {
                         minBase = b;
                     }
@@ -195,10 +294,25 @@ namespace TargetInstrumentation {
                         maxEnd = e;
                     }
                 }
-                if (minBase < maxEnd) {
-                    next.slots[0] = MakeTargetSlot(minBase, maxEnd);
+            };
+
+            #if VECTOR_LOOKUP
+                for (const ActiveBufferEntry& entry : bufs) {
+                    ADDRINT b, e;
+                    RangeToStartEnd(entry.range, b, e);
+                    collect(b, e);
+                }
+            #else
+                for (const auto& kv : bufs) {
+                    collect(kv.second->initial(), kv.second->final());
                 }
             #endif
+
+            if (ranges != nullptr) {
+                detail::PackRangesIntoSlots(ranges, count, alreadySorted, next);
+            } else if (minBase < maxEnd) {
+                next.slots[0] = MakeTargetSlot(minBase, maxEnd);
+            }
         #else
             BufferInterface* const b = mainThread.m_activeBuffer;
             if (b != nullptr) {
