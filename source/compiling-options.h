@@ -52,7 +52,7 @@ constexpr size_t BYTE_SIZE = 8;
 #endif
 
 #ifndef TARGET_RANGE_SLOTS
-	#define TARGET_RANGE_SLOTS MULTIPLE_ACTIVE_BUFFERS? 2 : 1
+	#define TARGET_RANGE_SLOTS ((MULTIPLE_ACTIVE_BUFFERS) ? 2 : 1)
 #endif
 static_assert(TARGET_RANGE_SLOTS >= 1, "TARGET_RANGE_SLOTS must be at least 1");
 
