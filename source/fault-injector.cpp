@@ -202,7 +202,7 @@ void CustomInjector::ApplyFlipMask(
 #if ENABLE_FAST_READ_SKIP
 uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 	SkipStream& s = this->m_streams[ErrorCategory::Read];
-	if (__builtin_expect(!s.plan->canFastBatch || s.initialized, 0)) {
+	if (__builtin_expect(!s.plan->canFastBatch || s.initialized, 1)) {
 		return 0;
 	}
 	s.initialized    = true;
@@ -390,7 +390,7 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 			}
 		}
 
-		if (__builtin_expect(flipMask != 0, 0)) {
+		if (__builtin_expect(flipMask != 0, 1)) {
 			ApproximateBuffer* const backupTarget =
 				#if LSB_DROPPING
 					isBackedUp ? nullptr : toBackup;
@@ -663,7 +663,7 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 			CustomInjector::fastRng = rng;
 		}
 
-		if (__builtin_expect(flipMask != 0, 0)) {
+		if (__builtin_expect(flipMask != 0, 1)) {
 			ApproximateBuffer* const backupTarget =
 				#if LSB_DROPPING
 					isBackedUp ? nullptr : toBackup;

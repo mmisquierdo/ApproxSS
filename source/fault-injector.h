@@ -312,7 +312,7 @@ class CustomInjector : public FaultInjector {
 					#endif
 				}
 			#else
-				if (__builtin_expect(s.fastSkipBudget >= this->m_bitDepth && s.fastSkipBudget != 0, 1)) {
+				if (__builtin_expect(s.fastSkipBudget >= this->m_bitDepth, 1)) {
 					s.fastSkipBudget -= this->m_bitDepth;
 					#if LSB_DROPPING
 						return false;
@@ -344,7 +344,7 @@ class CustomInjector : public FaultInjector {
 					#endif
 				}
 			#else
-				if (__builtin_expect(s.fastSkipBudget >= this->m_bitDepth && s.fastSkipBudget != 0, 1)) {
+				if (__builtin_expect(s.fastSkipBudget >= this->m_bitDepth, 1)) {
 					s.fastSkipBudget -= this->m_bitDepth;
 					#if LSB_DROPPING
 						return false;
@@ -379,7 +379,7 @@ class CustomInjector : public FaultInjector {
 				}
 			#else
 				const uint64_t totalBits = static_cast<uint64_t>(numElements) * this->m_bitDepth;
-				if (__builtin_expect(s.fastSkipBudget >= totalBits && s.fastSkipBudget != 0, 1)) {
+				if (__builtin_expect(s.fastSkipBudget >= totalBits, 1)) {
 					g_injectionCalls += numElements;
 					s.fastSkipBudget -= totalBits;
 					return;
@@ -410,7 +410,7 @@ class CustomInjector : public FaultInjector {
 				}
 			#else
 				const uint64_t totalBits = static_cast<uint64_t>(numElements) * this->m_bitDepth;
-				if (__builtin_expect(s.fastSkipBudget >= totalBits && s.fastSkipBudget != 0, 1)) {
+				if (__builtin_expect(s.fastSkipBudget >= totalBits, 1)) {
 					g_injectionCalls += numElements;
 					s.fastSkipBudget -= totalBits;
 					return;

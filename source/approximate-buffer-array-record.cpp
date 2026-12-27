@@ -712,7 +712,7 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementSafe(const ADDRI
         return;
     }
 
-    if (__builtin_expect(accessSize > this->m_dataSizeInBytes, 0)) {
+    if (accessSize > this->m_dataSizeInBytes) { //(__builtin_expect(accessSize > this->m_dataSizeInBytes, 0)) {
         this->HandleMemoryReadSIMD(accessedAddress, accessSize, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
         return;
     }

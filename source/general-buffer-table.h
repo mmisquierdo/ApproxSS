@@ -91,7 +91,7 @@ class GeneralBufferTable {
         void Reserve(size_t initialCap = 8192);
 
         inline BufferInterface* Find(const GeneralBufferKey& key) {
-            if (__builtin_expect(m_mruVal[0] != nullptr && m_mruKey[0] == key, 1)) {
+            if (m_mruVal[0] != nullptr && m_mruKey[0] == key) { //(__builtin_expect(m_mruVal[0] != nullptr && m_mruKey[0] == key, 1))
                 m_mruRecent = 0;
                 return m_mruVal[0];
             }

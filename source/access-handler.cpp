@@ -21,7 +21,7 @@ namespace AccessHandler {
     #if MULTIPLE_ACTIVE_BUFFERS
         #if VECTOR_LOOKUP
             for (const ActiveBufferEntry& entry : mainThread.m_activeBuffers) {
-                if (__builtin_expect(entry.range.Contains(accessedAddress), 0)) {
+                if (__builtin_expect(entry.range.Contains(accessedAddress), 1)) {
                     return entry.buffer;
                 }
             }
@@ -51,7 +51,7 @@ namespace AccessHandler {
         #endif
 
         BufferInterface* const approxBuffer = FindActiveBuffer(mainThread, accessedAddress);
-        if (__builtin_expect(approxBuffer != nullptr, 0)) {
+        if (__builtin_expect(approxBuffer != nullptr, 1)) {
             const ThreadControl& interestControl = AccessHandler::GetInterestThreadControl(IF_PIN_LOCKED(threadId));
 
             #if ENABLE_FAST_READ_SKIP
