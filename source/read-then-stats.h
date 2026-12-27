@@ -31,9 +31,15 @@ struct ReadThenStats {
 	size_t   maxActiveBuffers = 0;
 };
 
-inline ReadThenStats g_readStats; // requires C++17; otherwise use `extern` + define in one .cpp
+inline ReadThenStats g_readStats;
 
-inline size_t ActiveBucket(size_t count) {
+inline size_t ActiveBucket() {
+    #if MULTIPLE_ACTIVE_BUFFERS
+        const size_t count = PintoolControl::g_mainThreadControl.m_activeBuffers.size();
+    #else
+        const size_t count = 1;
+    #endif
+
 	return (count >= 3) ? 3 : count;
 }
 #endif

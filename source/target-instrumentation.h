@@ -170,8 +170,8 @@ namespace TargetInstrumentation {
                 if (__builtin_expect(n <= TARGET_RANGE_SLOTS, 1)) {
                     size_t out = 0;
                     for (const auto& kv : bufs) {
-                        const ADDRINT b = kv.second->GetInitialAddress();
-                        const ADDRINT e = b + kv.second->GetSizeInBytes();
+                        const ADDRINT b = kv.second->initial();
+                        const ADDRINT e = b + kv.second->final();
                         if (e > b) {
                             next.slots[out++] = MakeTargetSlot(b, e);
                         }
@@ -183,8 +183,8 @@ namespace TargetInstrumentation {
                 ADDRINT minBase = ~static_cast<ADDRINT>(0);
                 ADDRINT maxEnd  = 0;
                 for (const auto& kv : bufs) {
-                    const ADDRINT b = kv.second->GetInitialAddress();
-                    const ADDRINT e = b + kv.second->GetSizeInBytes();
+                    const ADDRINT b = kv.second->initial();
+                    const ADDRINT e = b + kv.second->final();
                     if (e <= b) {
                         continue;
                     }
@@ -202,8 +202,8 @@ namespace TargetInstrumentation {
         #else
             BufferInterface* const b = mainThread.m_activeBuffer;
             if (b != nullptr) {
-                const ADDRINT start = b->GetInitialAddress();
-                const ADDRINT end   = start + b->GetSizeInBytes();
+                const ADDRINT start = b->initial();
+                const ADDRINT end   = b->final();
                 if (end > start) {
                     next.slots[0] = MakeTargetSlot(start, end);
                 }
@@ -217,7 +217,7 @@ namespace TargetInstrumentation {
 #if ENABLE_FAST_READ_SKIP
     namespace FastReadSkip {
 
-        static constexpr size_t   kFastReadSlots          = 2;
+        static constexpr size_t   kFastReadSlots          = TARGET_RANGE_SLOTS;
         static constexpr uint64_t kPreciseRefillWatermark = 64;
 
         struct HotSlot {

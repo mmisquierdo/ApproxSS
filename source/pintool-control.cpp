@@ -369,10 +369,16 @@ namespace PintoolControl {
 
         #if ENABLE_READ_THEN_STATS
             ++g_readStats.addApproxCalls;
-            ++g_readStats.addByActive[ActiveBucket(PintoolControl::g_mainThreadControl.m_activeBuffers.size())];
-            if (PintoolControl::g_mainThreadControl.m_activeBuffers.size() > g_readStats.maxActiveBuffers) {
-                g_readStats.maxActiveBuffers = PintoolControl::g_mainThreadControl.m_activeBuffers.size();
-            }
+            ++g_readStats.addByActive[ActiveBucket()];
+            #if MULTIPLE_ACTIVE_BUFFERS
+                if (PintoolControl::g_mainThreadControl.m_activeBuffers.size() > g_readStats.maxActiveBuffers) {
+                    g_readStats.maxActiveBuffers = PintoolControl::g_mainThreadControl.m_activeBuffers.size();
+                }
+            #else
+                if (1 > g_readStats.maxActiveBuffers) {
+                    g_readStats.maxActiveBuffers = 1;
+                }
+            #endif
         #endif
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)

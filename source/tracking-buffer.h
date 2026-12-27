@@ -9,7 +9,7 @@ template<bool isPrecise = false>
 using BufferLogs = std::map<int64_t, std::unique_ptr<PeriodLog<isPrecise>>>;
 
 template <bool isPrecise = false>
-class TrackingBuffer : public SizedRange, public BufferInterface {
+class TrackingBuffer : public BufferInterface {
     protected:
 		const int64_t m_id;
 		int32_t m_isActive;

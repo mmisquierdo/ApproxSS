@@ -7,7 +7,7 @@
 #include "tracking-buffer.h"
 #include "read-then-stats.h"
 
-class PreciseBuffer final : virtual public TrackingBuffer<true> {
+class PreciseBuffer final : public TrackingBuffer<true> {
 	protected:
 		const int64_t m_configurationId;
 		const size_t m_bitDepth;
