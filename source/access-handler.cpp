@@ -157,7 +157,7 @@ namespace AccessHandler {
         if (!TargetInstrumentation::g_disableOverallMemCount) {
             g_accessCounter[AccessTypes::Read] += memOpInfo->NumOfElements() * memOpInfo->ElementSize(0);
         }
-    CheckAndForwardScattered<&BufferInterface::HandleMemoryReadScattered>(IF_PIN_LOCKED_COMMA(threadId) memOpInfo IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
+        CheckAndForwardScattered<&BufferInterface::HandleMemoryReadScattered>(IF_PIN_LOCKED_COMMA(threadId) memOpInfo IF_COMMA_BUFFER_LAYERED(AccessTypes::Read));
     }
 
     VOID PIN_FAST_ANALYSIS_CALL HandleMemoryWriteScattered(IF_PIN_LOCKED_COMMA(const THREADID threadId) IMULTI_ELEMENT_OPERAND const * const memOpInfo) {
