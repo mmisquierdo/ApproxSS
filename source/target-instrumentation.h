@@ -171,7 +171,7 @@ namespace TargetInstrumentation {
                     size_t out = 0;
                     for (const auto& kv : bufs) {
                         const ADDRINT b = kv.second->initial();
-                        const ADDRINT e = b + kv.second->final();
+                        const ADDRINT e = kv.second->final();
                         if (e > b) {
                             next.slots[out++] = MakeTargetSlot(b, e);
                         }
@@ -184,7 +184,7 @@ namespace TargetInstrumentation {
                 ADDRINT maxEnd  = 0;
                 for (const auto& kv : bufs) {
                     const ADDRINT b = kv.second->initial();
-                    const ADDRINT e = b + kv.second->final();
+                    const ADDRINT e = kv.second->final();
                     if (e <= b) {
                         continue;
                     }
