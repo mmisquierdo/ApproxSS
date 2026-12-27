@@ -250,6 +250,10 @@ namespace PintoolOutput {
 			//PintoolControl::g_mainThreadControl.~ThreadControl();
 		#endif
 
+		#if ENABLE_FAST_READ_SKIP
+			FastReadSkip::SyncAndDisarmAll();
+		#endif
+
 		PintoolOutput::WriteAccessLog();
 
 		if (!g_consumptionProfiles.empty()) {

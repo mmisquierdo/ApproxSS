@@ -33,13 +33,7 @@ struct ReadThenStats {
 
 inline ReadThenStats g_readStats;
 
-inline size_t ActiveBucket() {
-    #if MULTIPLE_ACTIVE_BUFFERS
-        const size_t count = PintoolControl::g_mainThreadControl.m_activeBuffers.size();
-    #else
-        const size_t count = 1;
-    #endif
-
+inline size_t ActiveBucket(const size_t count) {
 	return (count >= 3) ? 3 : count;
 }
 #endif

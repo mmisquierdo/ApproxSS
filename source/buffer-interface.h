@@ -9,7 +9,9 @@ class BufferInterface : public SizedRange {
         const bool m_isPrecise; //it should actually be on TrackingBuffer, but now two much stuff points to BufferInterface
 
     public:
-        BufferInterface(const ADDRINT start_address, const ADDRINT end_address, const size_t dataSizeInBytes, const bool isPrecise) : SizedRange(start_address, end_address, dataSizeInBytes), m_isPrecise(isPrecise) {}
+        BufferInterface(const ADDRINT start_address, const ADDRINT end_address, const size_t dataSizeInBytes, const bool isPrecise) : 
+                        SizedRange(start_address, end_address, dataSizeInBytes), m_isPrecise(isPrecise) {}
+                        
         virtual ~BufferInterface() = default;
 
         virtual int64_t GetConfigurationId() const = 0;

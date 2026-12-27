@@ -369,7 +369,12 @@ namespace PintoolControl {
 
         #if ENABLE_READ_THEN_STATS
             ++g_readStats.addApproxCalls;
-            ++g_readStats.addByActive[ActiveBucket()];
+            #if MULTIPLE_ACTIVE_BUFFERS
+                const size_t activeBucket = ActiveBucket(PintoolControl::g_mainThreadControl.m_activeBuffers.size());
+            #else
+                const size_t activeBucket = ActiveBucket(1);
+            #endif
+            ++g_readStats.addByActive[activeBucket];
             #if MULTIPLE_ACTIVE_BUFFERS
                 if (PintoolControl::g_mainThreadControl.m_activeBuffers.size() > g_readStats.maxActiveBuffers) {
                     g_readStats.maxActiveBuffers = PintoolControl::g_mainThreadControl.m_activeBuffers.size();

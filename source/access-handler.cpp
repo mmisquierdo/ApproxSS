@@ -77,7 +77,11 @@ namespace AccessHandler {
     VOID PIN_FAST_ANALYSIS_CALL HandleMemoryReadSIMD(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT accessedAddress, const UINT32 accessSizeInBytes) {
         #if ENABLE_READ_THEN_STATS
             ++g_readStats.simdCalls;
-            const size_t activeBucket = ActiveBucket();
+            #if MULTIPLE_ACTIVE_BUFFERS
+                const size_t activeBucket = ActiveBucket(PintoolControl::g_mainThreadControl.m_activeBuffers.size());
+            #else
+                const size_t activeBucket = ActiveBucket(1);
+            #endif
             if (FindActiveBuffer(PintoolControl::g_mainThreadControl, accessedAddress) == nullptr) {
                 ++g_readStats.simdNullptr;
                 ++g_readStats.nullptrByActive[activeBucket];
@@ -92,7 +96,11 @@ namespace AccessHandler {
     VOID PIN_FAST_ANALYSIS_CALL HandleMemoryRead(IF_PIN_LOCKED_COMMA(const THREADID threadId) const ADDRINT accessedAddress, const UINT32 accessSizeInBytes) {
         #if ENABLE_READ_THEN_STATS
             ++g_readStats.scalarCalls;
-            const size_t activeBucket = ActiveBucket();
+            #if MULTIPLE_ACTIVE_BUFFERS
+                const size_t activeBucket = ActiveBucket(PintoolControl::g_mainThreadControl.m_activeBuffers.size());
+            #else
+                const size_t activeBucket = ActiveBucket(1);
+            #endif
             if (FindActiveBuffer(PintoolControl::g_mainThreadControl, accessedAddress) == nullptr) {
                 ++g_readStats.scalarNullptr;
                 ++g_readStats.nullptrByActive[activeBucket];
