@@ -78,7 +78,7 @@ namespace TargetInstrumentation {
     } // namespace detail
 
     #if CAUTIOUS_RANGE_CHECK
-        ineline ADDRINT PIN_FAST_ANALYSIS_CALL IsInTargetRange(const ADDRINT accessedAddress, const UINT32 accessSize) {
+        inline ADDRINT PIN_FAST_ANALYSIS_CALL IsInTargetRange(const ADDRINT accessedAddress, const UINT32 accessSize) {
             const ADDRINT accessEnd = accessedAddress + static_cast<ADDRINT>(accessSize);
             const ADDRINT overlaps  = detail::IsInTargetRangeUnrolled(
                 accessedAddress,
