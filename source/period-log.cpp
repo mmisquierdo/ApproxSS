@@ -280,8 +280,7 @@ void WriteAccessedBytesToFile(std::ofstream &outputLog, const size_t bitDepth, c
 	outputLog << padding << accessScope << " " << accessedType << " Software/Proposed Bytes: " << accessedBytes << " / " << FormatDouble(CalculateProposedByteSize(accessedBytes/dataSizeInBytes, bitDepth)) << std::endl;
 }
 
-void WriteEnergyToFile(std::ofstream &outputLog, const double energy , const std::string &errorCat, const std::string &consumptionType, const std::string &padding /*= ""*/) {
-	outputLog << padding << consumptionType << " " << errorCat << ": ";
+void WriteEnergyToFile(std::ofstream& outputLog, const double energy, const std::string_view errorCat, const std::string_view consumptionType, const std::string_view padding /*= ""*/) {	outputLog << padding << consumptionType << " " << errorCat << ": ";
 
 	if (WasEnergySpent(energy)) {
 		outputLog << FormatDouble(energy) << "pJ";

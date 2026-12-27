@@ -219,7 +219,7 @@ namespace PintoolOutput {
 		//WriteEnergyConsumptionSavingsToLogFile(PintoolOutput::energyConsumptionLog, totalTargetEnergy, false, false, "	");
 		PintoolOutput::energyConsumptionLog << "}" << std::endl;
 
-		PintoolOutput::accessLog.close();
+		PintoolOutput::energyConsumptionLog.close();
 	}
 
 	VOID Fini(const INT32 code, VOID* v) {

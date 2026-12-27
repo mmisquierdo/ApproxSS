@@ -62,5 +62,3 @@ bool ApproximateBuffer::GetShouldInject(const size_t errorCat, const bool isThre
 const InjectionConfigurationReference& ApproximateBuffer::GetInjectionConfigurationReference() const {
 	return this->m_faultInjector.GetReferenceConfiguration();
 }
-
-#endif

@@ -142,7 +142,7 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 		void ProcessWrittenMemoryElement(InjectionRecord* const records, const size_t elementIndex, const uint8_t newStatus, const bool shouldInject);
 		uint8_t ProcessReadMemoryElement(InjectionRecord* const records, const size_t elementIndex, const ADDRINT accessedAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
 
-		void InjectReadMemoryElement(const ADDRINT accessedAddress, const ErrorType readBer
+		void InjectReadMemoryElement(const ADDRINT accessedAddress
 			#if LSB_DROPPING
 				, const uint8_t currentErrorStatus
 				, const bool hasLSBDropping

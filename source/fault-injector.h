@@ -191,7 +191,6 @@ class CustomInjector : public FaultInjector {
 			return static_cast<uint64_t>(d);
 		}
 
-		// Backward-compatible wrapper taking negative invLogSurvival = 1.0 / log(survival)
 		[[gnu::always_inline]] static inline uint64_t DrawGeometricSkip(const double invLogSurvival) noexcept {
 			return DrawGeometricSkipPos(-invLogSurvival);
 		}
@@ -203,113 +202,53 @@ class CustomInjector : public FaultInjector {
 			ApproximateBuffer* const toBackup
 			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
 
-		CustomInjector(const InjectionConfigurationReference& injectorCfg);
+		explicit CustomInjector(const InjectionConfigurationReference& injectorCfg);
 
 	protected:
-		// Per-instance const attributes derived once from InjectionConfiguration (no base-member shadowing)
-		const size_t m_cachedBitDepth;
-		#if LSB_DROPPING
-			const bool    m_cachedHasLSBDropping;
-			const size_t  m_cachedCountStart;
-			const uint8_t m_cachedLsbDropMask;
-		#else
-			static constexpr bool   m_cachedHasLSBDropping = false;
-			static constexpr size_t m_cachedCountStart     = 0;
-		#endif
-		const bool m_cachedCanFastBatch; // !m_cachedHasLSBDropping && m_cachedBitDepth in [1, 64]
+		// Compact per-ErrorCategory mutable countdown stream (zero cache lookup / zero eviction)
+		struct SkipStream {
+			uint64_t fastSkipBudget = 0; // Elements (MULTIPLE_BER_ELEMENT) or Bits (Uniform); ALWAYS 0 unless initialized && plan->canFastBatch
+			uint64_t slowSkipBudget = 0; // Used only on non-fast-batch geometric modes (LSB_DROPPING / GeometricSkipWithAlways / >64-bit)
+			const InjectionSampling::InjectionPlan* plan = nullptr;
+			bool initialized = false;
+		};
 
-		// Call only if a ber[] array is ever modified in-place at the same address
+		std::array<SkipStream, ErrorCategory::Size> m_streams{};
+
 		void ResetSkipCache() noexcept {
-			#if MULTIPLE_BER_ELEMENT
-				for (BerSkipSlot& s : this->m_skipCache) {
-					s = BerSkipSlot{};
-				}
-				this->m_hotEntry      = this->m_skipCache.data();
-				this->m_fastReadEntry = this->m_skipCache.data();
-			#else
-				for (UniformSkipEntry& e : this->m_uniformSkipCache) {
-					e = UniformSkipEntry{};
-				}
-				this->m_hotEntry      = this->m_uniformSkipCache.data();
-				this->m_fastReadEntry = this->m_uniformSkipCache.data();
-			#endif
-			this->m_nextEvictSlot = 0;
+			for (SkipStream& s : this->m_streams) {
+				s.fastSkipBudget = 0;
+				s.slowSkipBudget = 0;
+				s.initialized    = false;
+			}
 		}
 
-	public:
-		static constexpr size_t kSkipCacheSlots =
-			(static_cast<size_t>(ErrorCategory::Size) > 4) ? static_cast<size_t>(ErrorCategory::Size) : 4;
-		static_assert(kSkipCacheSlots > 2, "Eviction guards both m_hotEntry and m_fastReadEntry");
-
-		#if MULTIPLE_BER_ELEMENT
-			enum class SkipMode : uint8_t {
-				AllDeterministic        = 0, // Every bit has ber[k] <= 0.0 or ber[k] >= 1.0
-				GeometricSkipNoAlways   = 1, // Low p_any AND alwaysFlipMask == 0 (fast batch skip)
-				GeometricSkipWithAlways = 2, // Low p_any AND alwaysFlipMask != 0
-				DirectPerBit            = 3  // High p_any (>= 0.25): fast xoshiro256++ per-bit loop
-			};
-
-			// Immutable sampling plan shared across injectors with identical (countStart, bitDepth, ber[])
-			struct BerPlan {
-				static constexpr size_t  kMaxAliasBuckets  = 128; // >= 64 bits + 1 multi-bit sentinel
-				static constexpr uint8_t kMultiBitSentinel = 0xFFu;
-
-				struct AliasBucket {
-					uint64_t prob = 0;
-					uint8_t  bitA = 0;
-					uint8_t  bitB = 0;
-				};
-
-				// Hot fields (only touched on fault hits)
-				uint64_t alwaysFlipMask    = 0;
-				uint64_t activeRandomMask  = 0;
-				uint64_t singleActiveMask  = 0;   // non-zero iff exactly 1 active random bit
-				double   negInvLogSurvival = 0.0; // -1.0 / sum(log1p(-ber[k])) > 0
-				uint32_t aliasMask         = 0;
-				uint8_t  aliasShift        = 1;
-				SkipMode mode              = SkipMode::AllDeterministic;
-
-				std::array<AliasBucket, kMaxAliasBuckets> alias{};
-
-				// Cold fields (multi-bit >=2 fallback and value-based deduplication key)
-				size_t countStart = 0;
-				size_t bitDepth   = 0;
-				std::array<double, 64> berValues{};
-				std::array<double, 64> condProb1{}; // P(bit k flips | >=1 flip in [k, bitDepth))
-				std::array<double, 64> condProb2{}; // P(bit k flips | >=2 flips in [k, bitDepth))
-			};
-
-			// Compact 32-byte per-instance, per-category mutable countdown slot
-			struct BerSkipSlot {
-				const double*  ber                    = nullptr;
-				uint64_t       elementsUntilNextFault = 0;
-				const BerPlan* plan                   = nullptr;
-				uint8_t        canFastBatch           = 0; // precomputed: m_cachedCanFastBatch && GeometricSkipNoAlways
-				SkipMode       mode                   = SkipMode::AllDeterministic;
-			};
-
-			BerSkipSlot* m_hotEntry      = nullptr;
-			BerSkipSlot* m_fastReadEntry = nullptr;
-			uint8_t      m_nextEvictSlot = 0;
-			std::array<BerSkipSlot, kSkipCacheSlots> m_skipCache{};
-
-			[[gnu::always_inline]] inline BerSkipSlot& GetOrInitSkipSlot(double const* const ber) noexcept {
-				BerSkipSlot* const hot = this->m_hotEntry;
-				if (__builtin_expect(hot->ber == ber && hot->plan != nullptr, 1)) {
-					return *hot;
-				}
-				for (BerSkipSlot& s : this->m_skipCache) {
-					if (s.ber == ber && s.plan != nullptr) {
-						this->m_hotEntry = &s;
-						return s;
-					}
-				}
-				return this->PopulateSkipSlotSlow(ber);
+		// Used only by legacy ber-parameter overloads // TODO: remove!
+		[[gnu::always_inline]] inline size_t ResolveCategoryFromBer(const ErrorType ber) const noexcept {
+			if (__builtin_expect(this->GetBer(ErrorCategory::Read) == ber, 1)) {
+				return ErrorCategory::Read;
 			}
+			for (size_t cat = 0; cat < ErrorCategory::Size; ++cat) {
+				if (cat != ErrorCategory::Read && this->GetBer(cat) == ber) {
+					return cat;
+				}
+			}
+			return ErrorCategory::Size;
+		}
 
-			[[gnu::noinline, gnu::cold]] static const BerPlan* GetOrCreatePlanSlow(double const* const ber, size_t countStart, size_t bitDepth) noexcept;
+		#if !MULTIPLE_BER_ELEMENT
+			[[gnu::always_inline]] inline uint64_t DivByBitDepth(const uint64_t bits) const noexcept {
+				if (__builtin_expect(this->m_bitDepthShift != 0xFFu, 1)) {
+					return bits >> this->m_bitDepthShift;
+				}
+				return bits / this->m_bitDepth;
+			}
+		#endif
 
-			[[gnu::noinline, gnu::cold]] BerSkipSlot& PopulateSkipSlotSlow(double const* const ber) noexcept;
+	public:
+		#if MULTIPLE_BER_ELEMENT
+			using SkipMode = InjectionSampling::SkipMode;
+			using BerPlan  = InjectionSampling::BerPlan;
 
 			[[gnu::noinline, gnu::cold]] static uint64_t SampleMultiBitSlow(const BerPlan& plan) noexcept;
 
@@ -326,160 +265,248 @@ class CustomInjector : public FaultInjector {
 				}
 				return CustomInjector::SampleMultiBitSlow(plan);
 			}
-
-			IF_LSBDROPPED_ELSE(bool, void) InjectFault(uint8_t* const __restrict__ data, double const* const __restrict__ ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
-
-			[[gnu::noinline, gnu::cold]] void InjectFaultBatchSlow(
-				uint8_t* const __restrict__ data,
-				const size_t numElements,
-				const size_t dataSize,
-				double const* const __restrict__ ber,
-				ApproximateBuffer* const toBackup
-				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
-
-			[[gnu::always_inline]] inline void InjectFaultBatch(
-				uint8_t* const __restrict__ data,
-				const size_t numElements,
-				const size_t dataSize,
-				double const* const __restrict__ ber,
-				ApproximateBuffer* const toBackup
-				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
-			{
-				if (__builtin_expect(numElements == 0, 0)) {
-					return;
-				}
-
-				BerSkipSlot* const hot = this->m_hotEntry;
-				if (__builtin_expect(
-						hot->ber == ber &&
-						hot->canFastBatch &&
-						hot->elementsUntilNextFault >= numElements, 1)) {
-					g_injectionCalls += numElements;
-					hot->elementsUntilNextFault -= numElements;
-					return;
-				}
-
-				this->InjectFaultBatchSlow(data, numElements, dataSize, ber, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
-			}
-
 		#else
-			struct UniformSkipEntry {
-				double   ber                = -1.0; // negative sentinel = unused slot
-				uint64_t bitsUntilNextFault = 0;    // used when useGeometric == true
-				double   negInvLogSurvival  = 0.0;  // -1.0 / std::log1p(-ber) > 0
-				uint64_t berThreshold       = 0;    // exact floor(ber * 2^64) for high BER
-				uint8_t  canFastBatch       = 0;    // precomputed: m_cachedCanFastBatch && useGeometric
-				bool     useGeometric       = false;
-			};
+			using UniformPlan = InjectionSampling::UniformPlan;
 
-			UniformSkipEntry* m_hotEntry      = nullptr;
-			UniformSkipEntry* m_fastReadEntry = nullptr;
-			uint8_t           m_nextEvictSlot = 0;
-			std::array<UniformSkipEntry, kSkipCacheSlots> m_uniformSkipCache{};
-
-			[[gnu::always_inline]] inline UniformSkipEntry& GetOrInitUniformSkipEntry(const double ber) noexcept {
-				UniformSkipEntry* const hot = this->m_hotEntry;
-				if (__builtin_expect(hot->ber == ber, 1)) {
-					return *hot;
-				}
-				for (UniformSkipEntry& e : this->m_uniformSkipCache) {
-					if (e.ber == ber) {
-						this->m_hotEntry = &e;
-						return e;
-					}
-				}
-				return this->PopulateUniformSkipEntrySlow(ber);
-			}
-
-			IF_LSBDROPPED_ELSE(bool, void) InjectFault(uint8_t* const __restrict__ data, const double ber, ApproximateBuffer* const toBackup IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
-
-			[[gnu::noinline, gnu::cold]] UniformSkipEntry& PopulateUniformSkipEntrySlow(const double ber) noexcept;
-
-			[[gnu::noinline, gnu::cold]] static uint64_t SampleUniformHits(UniformSkipEntry& entry, const size_t countStart, const size_t bitDepth) noexcept;
-
-			[[gnu::noinline, gnu::cold]] void InjectFaultBatchSlow(
-				uint8_t* const __restrict__ data,
-				const size_t numElements,
-				const size_t dataSize,
-				const double ber,
-				ApproximateBuffer* const toBackup
-				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
-
-			[[gnu::always_inline]] inline void InjectFaultBatch(
-				uint8_t* const __restrict__ data,
-				const size_t numElements,
-				const size_t dataSize,
-				const double ber,
-				ApproximateBuffer* const toBackup
-				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
-			{
-				if (__builtin_expect(numElements == 0, 0)) {
-					return;
-				}
-
-				UniformSkipEntry* const hot = this->m_hotEntry;
-				const uint64_t totalBits    = static_cast<uint64_t>(numElements) * this->m_cachedBitDepth;
-				if (__builtin_expect(
-						hot->ber == ber &&
-						hot->canFastBatch &&
-						hot->bitsUntilNextFault >= totalBits, 1)) {
-					g_injectionCalls += numElements;
-					hot->bitsUntilNextFault -= totalBits;
-					return;
-				}
-
-				this->InjectFaultBatchSlow(
-					data, numElements, dataSize, ber, toBackup
-					IF_COMMA_LOGGING_FAULTS(injectedByBit));
-			}
+			[[gnu::noinline, gnu::cold]] static uint64_t SampleUniformHits(
+				uint64_t& bitsUntilNextFault,
+				double negInvLogSurvival,
+				size_t countStart,
+				size_t bitDepth) noexcept;
 		#endif
 
-		#if ENABLE_FAST_READ_SKIP
-			#if MULTIPLE_BER_ELEMENT
-				[[gnu::always_inline]] inline uint64_t GetFastReadSkipElements(double const* const ber) noexcept {
-					BerSkipSlot* const hot = this->m_hotEntry;
-					if (__builtin_expect(hot->ber == ber && hot->canFastBatch, 1)) {
-						this->m_fastReadEntry = hot;
-						return hot->elementsUntilNextFault;
-					}
-					if (__builtin_expect(!this->m_cachedCanFastBatch || !CustomInjector::HasActiveBER(ber), 0)) {
-						return 0;
-					}
-					BerSkipSlot& s = this->GetOrInitSkipSlot(ber);
-					if (__builtin_expect(s.canFastBatch, 1)) {
-						this->m_fastReadEntry = &s;
-						return s.elementsUntilNextFault;
-					}
-					return 0;
-				}
+		//------------------------------------------------------------------
+		// Primary zero-lookup ErrorCategory API (preferred)
+		//------------------------------------------------------------------
+		[[gnu::noinline, gnu::cold]] IF_LSBDROPPED_ELSE(bool, void) InjectFaultSlow(
+			size_t errorCat,
+			uint8_t* const __restrict__ data,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
 
-				[[gnu::always_inline]] inline void ConsumeFastReadSkip(const uint64_t consumedElems) noexcept {
-					g_injectionCalls += consumedElems;
-					this->m_fastReadEntry->elementsUntilNextFault -= consumedElems;
+		[[gnu::noinline, gnu::cold]] void InjectFaultBatchSlow(
+			size_t errorCat,
+			uint8_t* const __restrict__ data,
+			size_t numElements,
+			size_t dataSize,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+
+		template <size_t Cat>
+		[[gnu::always_inline]] inline IF_LSBDROPPED_ELSE(bool, void) InjectFault(
+			uint8_t* const __restrict__ data,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			static_assert(Cat < ErrorCategory::Size, "Invalid ErrorCategory");
+			++g_injectionCalls;
+
+			SkipStream& s = this->m_streams[Cat];
+			#if MULTIPLE_BER_ELEMENT
+				if (__builtin_expect(s.fastSkipBudget > 0, 1)) {
+					--s.fastSkipBudget;
+					#if LSB_DROPPING
+						return false; // fastSkipBudget > 0 guarantees !HasLSBDropping()
+					#else
+						return;
+					#endif
 				}
 			#else
-				[[gnu::always_inline]] inline uint64_t GetFastReadSkipElements(const double ber) noexcept {
-					UniformSkipEntry* const hot = this->m_hotEntry;
-					if (__builtin_expect(hot->ber == ber && hot->canFastBatch, 1)) {
-						this->m_fastReadEntry = hot;
-						return hot->bitsUntilNextFault / this->m_cachedBitDepth;
-					}
-					if (__builtin_expect(!this->m_cachedCanFastBatch || !CustomInjector::HasActiveBER(ber) || ber <= 0.0 || ber >= 1.0, 0)) {
-						return 0;
-					}
-					UniformSkipEntry& e = this->GetOrInitUniformSkipEntry(ber);
-					if (__builtin_expect(e.canFastBatch, 1)) {
-						this->m_fastReadEntry = &e;
-						return e.bitsUntilNextFault / this->m_cachedBitDepth;
-					}
-					return 0;
-				}
-
-				[[gnu::always_inline]] inline void ConsumeFastReadSkip(const uint64_t consumedElems) noexcept {
-					g_injectionCalls += consumedElems;
-					this->m_fastReadEntry->bitsUntilNextFault -= consumedElems * this->m_cachedBitDepth;
+				if (__builtin_expect(s.fastSkipBudget >= this->m_bitDepth && s.fastSkipBudget != 0, 1)) {
+					s.fastSkipBudget -= this->m_bitDepth;
+					#if LSB_DROPPING
+						return false;
+					#else
+						return;
+					#endif
 				}
 			#endif
+
+			return this->InjectFaultSlow(Cat, data, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
+
+		[[gnu::always_inline]] inline IF_LSBDROPPED_ELSE(bool, void) InjectFault(
+			const size_t errorCat,
+			uint8_t* const __restrict__ data,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			++g_injectionCalls;
+
+			SkipStream& s = this->m_streams[errorCat];
+			#if MULTIPLE_BER_ELEMENT
+				if (__builtin_expect(s.fastSkipBudget > 0, 1)) {
+					--s.fastSkipBudget;
+					#if LSB_DROPPING
+						return false;
+					#else
+						return;
+					#endif
+				}
+			#else
+				if (__builtin_expect(s.fastSkipBudget >= this->m_bitDepth && s.fastSkipBudget != 0, 1)) {
+					s.fastSkipBudget -= this->m_bitDepth;
+					#if LSB_DROPPING
+						return false;
+					#else
+						return;
+					#endif
+				}
+			#endif
+
+			return this->InjectFaultSlow(errorCat, data, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
+
+		template <size_t Cat>
+		[[gnu::always_inline]] inline void InjectFaultBatch(
+			uint8_t* const __restrict__ data,
+			const size_t numElements,
+			const size_t dataSize,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			static_assert(Cat < ErrorCategory::Size, "Invalid ErrorCategory");
+			if (__builtin_expect(numElements == 0, 0)) {
+				return;
+			}
+
+			SkipStream& s = this->m_streams[Cat];
+			#if MULTIPLE_BER_ELEMENT
+				if (__builtin_expect(s.fastSkipBudget >= numElements, 1)) {
+					g_injectionCalls += numElements;
+					s.fastSkipBudget -= numElements;
+					return;
+				}
+			#else
+				const uint64_t totalBits = static_cast<uint64_t>(numElements) * this->m_bitDepth;
+				if (__builtin_expect(s.fastSkipBudget >= totalBits && s.fastSkipBudget != 0, 1)) {
+					g_injectionCalls += numElements;
+					s.fastSkipBudget -= totalBits;
+					return;
+				}
+			#endif
+
+			this->InjectFaultBatchSlow(Cat, data, numElements, dataSize, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
+
+		[[gnu::always_inline]] inline void InjectFaultBatch(
+			const size_t errorCat,
+			uint8_t* const __restrict__ data,
+			const size_t numElements,
+			const size_t dataSize,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			if (__builtin_expect(numElements == 0, 0)) {
+				return;
+			}
+
+			SkipStream& s = this->m_streams[errorCat];
+			#if MULTIPLE_BER_ELEMENT
+				if (__builtin_expect(s.fastSkipBudget >= numElements, 1)) {
+					g_injectionCalls += numElements;
+					s.fastSkipBudget -= numElements;
+					return;
+				}
+			#else
+				const uint64_t totalBits = static_cast<uint64_t>(numElements) * this->m_bitDepth;
+				if (__builtin_expect(s.fastSkipBudget >= totalBits && s.fastSkipBudget != 0, 1)) {
+					g_injectionCalls += numElements;
+					s.fastSkipBudget -= totalBits;
+					return;
+				}
+			#endif
+
+			this->InjectFaultBatchSlow(errorCat, data, numElements, dataSize, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
+
+		//------------------------------------------------------------------
+		// Drop-in compatibility wrappers for existing ber-parameter callers
+		//------------------------------------------------------------------
+		[[gnu::always_inline]] inline IF_LSBDROPPED_ELSE(bool, void) InjectFault(//TODO: REMOVE!
+			uint8_t* const __restrict__ data,
+			const ErrorType ber,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			const size_t cat = this->ResolveCategoryFromBer(ber);
+			if (__builtin_expect(cat < ErrorCategory::Size, 1)) {
+				return this->InjectFault(cat, data, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+			}
+			++g_injectionCalls;
+			#if LSB_DROPPING
+				if (this->HasLSBDropping()) {
+					if (toBackup) {
+						toBackup->BackupReadData(data, true);
+					}
+					data[0] &= this->m_lsbDropMask;
+					return true;
+				}
+				return false;
+			#endif
+		}
+
+		[[gnu::always_inline]] inline void InjectFaultBatch( //TODO: REMOVE!
+			uint8_t* const __restrict__ data,
+			const size_t numElements,
+			const size_t dataSize,
+			const ErrorType ber,
+			ApproximateBuffer* const toBackup
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			if (__builtin_expect(numElements == 0, 0)) {
+				return;
+			}
+			const size_t cat = this->ResolveCategoryFromBer(ber);
+			if (__builtin_expect(cat < ErrorCategory::Size, 1)) {
+				this->InjectFaultBatch(cat, data, numElements, dataSize, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+				return;
+			}
+			#if LSB_DROPPING
+				if (this->HasLSBDropping()) {
+					for (size_t i = 0; i < numElements; ++i) {
+						++g_injectionCalls;
+						uint8_t* const elem = data + i * dataSize;
+						if (toBackup) {
+							toBackup->BackupReadData(elem, true);
+						}
+						elem[0] &= this->m_lsbDropMask;
+					}
+					return;
+				}
+			#endif
+			g_injectionCalls += numElements;
+		}
+
+		#if ENABLE_FAST_READ_SKIP
+			[[gnu::noinline, gnu::cold]] uint64_t InitFastReadSkipSlow() noexcept;
+
+			// Zero-argument fast path (~115M calls): 1 load + 1 predicted branch
+			[[gnu::always_inline]] inline uint64_t GetFastReadSkipElements() noexcept {
+				SkipStream& s = this->m_streams[ErrorCategory::Read];
+				if (__builtin_expect(s.fastSkipBudget != 0, 1)) {
+					#if MULTIPLE_BER_ELEMENT
+						return s.fastSkipBudget;
+					#else
+						return this->DivByBitDepth(s.fastSkipBudget);
+					#endif
+				}
+				return this->InitFastReadSkipSlow();
+			}
+
+			// Drop-in compatibility overload for callers still passing ber //TODO: REMOVE!
+			[[gnu::always_inline]] inline uint64_t GetFastReadSkipElements(const ErrorType /*ber*/) noexcept {
+				return this->GetFastReadSkipElements();
+			}
+
+			[[gnu::always_inline]] inline void ConsumeFastReadSkip(const uint64_t consumedElems) noexcept {
+				g_injectionCalls += consumedElems;
+				#if MULTIPLE_BER_ELEMENT
+					this->m_streams[ErrorCategory::Read].fastSkipBudget -= consumedElems;
+				#else
+					this->m_streams[ErrorCategory::Read].fastSkipBudget -= consumedElems * this->m_bitDepth;
+				#endif
+			}
 		#endif
 
 		static const ZigguratExp1 zigguratExp1;
