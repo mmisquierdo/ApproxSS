@@ -24,7 +24,7 @@ bool PreciseBuffer::RetireBuffer(const bool giveAwayRecords) {
 		this->m_isActive--;
 
 		if (this->m_isActive == 0) { //failsafe against repeated retirements
-			this->StoreCurrentPeriodLog();
+			//this->StoreCurrentPeriodLog(); unnecessary with the way that ResetOrRestore and WriteLogs work
 			return true;
 		} else {
 			return false;

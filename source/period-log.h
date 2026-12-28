@@ -3,7 +3,7 @@
 
 #include <cstdint>
 #include <algorithm>
-#include <stdlib.h> 
+#include <stdlib.h>
 #include <fstream>
 #include <array>
 #include <string_view>
@@ -27,7 +27,7 @@ class PeriodLog {
 
 		void IncreaseAccess(const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread), const size_t type, const size_t size /*in bytes*/);
 
-		PeriodLog(PeriodLog<isPrecise>& other, const size_t bitDepth);
+		PeriodLog(const PeriodLog<isPrecise>& other, const size_t bitDepth);
 		PeriodLog(const int64_t period, const size_t bitDepth);
 
 		uint64_t* GetErrorCountsByBit(const size_t errorCat) const;
@@ -35,6 +35,7 @@ class PeriodLog {
 		bool IsVirgin() const;
 
 		void ResetCounts(const int64_t period, const size_t bitDepth);
+		void MergeFrom(const PeriodLog<isPrecise>& other, const size_t bitDepth);
 
 		void WriteAccessLogToFile(std::ofstream& outputLog, const size_t bitDepth, const size_t dataSizeInBytes, std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size>& bufferAccessedBytes, std::array<uint64_t, ErrorCategory::Size>& totalTargetInjections, const InjectionConfigurationReference& injectorConfigurationReference, const std::string& basePadding = "") const;
 		void WriteEnergyLogToFile(std::ofstream& outputLog, std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size>& bufferEnergy, const ConsumptionProfile& respectiveConsumptionProfile, const size_t bitDepth, const size_t dataSizeInBytes, const size_t bufferSizeInBytes, const std::string& basePadding = "") const;

@@ -2,17 +2,16 @@
 #include <sstream>
 
 template <bool isPrecise>
-PeriodLog<isPrecise>::PeriodLog(PeriodLog<isPrecise> &other, const size_t bitDepth) {
-	this->m_period = other.m_period;
-
-	this->m_accessedBytesCount = other.m_accessedBytesCount;
-
+PeriodLog<isPrecise>::PeriodLog(const PeriodLog<isPrecise>& other, const size_t bitDepth) :
+	m_period(other.m_period),
+	m_accessedBytesCount(other.m_accessedBytesCount) {
 	#if LOG_FAULTS
 		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
 			this->m_errorsCountsByBit[i] = std::make_unique<uint64_t[]>(bitDepth);
 			std::copy_n(other.m_errorsCountsByBit[i].get(), bitDepth, this->m_errorsCountsByBit[i].get());
-			std::swap(other.m_errorsCountsByBit[i], this->m_errorsCountsByBit[i]);
 		}
+	#else
+		(void)bitDepth;
 	#endif
 }
 
@@ -36,6 +35,29 @@ void PeriodLog<isPrecise>::ResetCounts(const int64_t period, const size_t bitDep
 		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
 			std::fill_n(this->m_errorsCountsByBit[i].get(), bitDepth, 0);
 		}
+	#else
+		(void)bitDepth;
+	#endif
+}
+
+template <bool isPrecise>
+void PeriodLog<isPrecise>::MergeFrom(const PeriodLog<isPrecise>& other, const size_t bitDepth) {
+	for (size_t i = 0; i < this->m_accessedBytesCount.size(); ++i) {
+		for (size_t j = 0; j < this->m_accessedBytesCount[i].size(); ++j) {
+			this->m_accessedBytesCount[i][j] += other.m_accessedBytesCount[i][j];
+		}
+	}
+
+	#if LOG_FAULTS
+		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
+			uint64_t* const dst       = this->m_errorsCountsByBit[i].get();
+			const uint64_t* const src = other.m_errorsCountsByBit[i].get();
+			for (size_t b = 0; b < bitDepth; ++b) {
+				dst[b] += src[b];
+			}
+		}
+	#else
+		(void)bitDepth;
 	#endif
 }
 
@@ -62,7 +84,6 @@ bool PeriodLog<isPrecise>::IsVirgin() const {
 	uint64_t* PeriodLog<isPrecise>::GetErrorCountsByBit(const size_t errorCat) const {
 		return this->m_errorsCountsByBit[errorCat].get();
 	}
-
 
 	template <bool isPrecise>
 	void PeriodLog<isPrecise>::WriteAndSumIndividualInjectionArray(std::ofstream &outputLog, const std::string errorType, const size_t bitDepth, uint64_t &bufferTotalInjected, uint64_t const *const injectedByBit, const std::string &basePadding /*= ""*/) const {
@@ -98,7 +119,7 @@ void PeriodLog<isPrecise>::WriteAccessLogToFile(std::ofstream &outputLog, const 
 	if (this->IsVirgin()) {
 		return;
 	}
-	
+
 	const std::string padding = basePadding + '\t';
 
 	outputLog << basePadding << "Period Id: " << this->m_period << " {" << std::endl;
@@ -132,7 +153,7 @@ void PeriodLog<isPrecise>::CalculateEnergyConsumptionByErrorCategory(std::array<
 
 	if (!NaN) {
 		const double energy = respectiveConsumptionProfile.EstimateEnergyConsumption(softwareProcessedBytes, bitDepth, dataSizeInBytes, consumptionTypeIndex, errorCat);
-		
+
 		periodEnergy[consumptionTypeIndex][errorCat] = energy;
 	} else {
 		periodEnergy[consumptionTypeIndex][errorCat] = -std::numeric_limits<double>::denorm_min();
@@ -177,7 +198,7 @@ void PeriodLog<isPrecise>::WriteEnergyLogToFile(std::ofstream &outputLog, std::a
 
 void WriteEnergyConsumptionToLogFile(std::ofstream &outputLog, const std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size> &energy, const bool hasReferenceValues, const bool checkNaN /*= true*/, const std::string &basePadding /*= ""*/) {
 	//const std::string padding = basePadding + '\t';
-	
+
 	for (size_t consumptionTypeIndex = 0; consumptionTypeIndex < ConsumptionType::Size; ++consumptionTypeIndex) {
 		for (size_t errorCat = 0; errorCat < ErrorCategory::Size; ++errorCat) {
 			if (WasEnergySpent(energy[consumptionTypeIndex][errorCat])) {
@@ -189,7 +210,7 @@ void WriteEnergyConsumptionToLogFile(std::ofstream &outputLog, const std::array<
 
 //void WriteEnergyConsumptionSavingsToLogFile(std::ofstream &outputLog, std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size> &energy, const bool hasReferenceValues, const bool checkNaN /*= true*/, const std::string &basePadding /*= ""*/) {
 /*	const std::string padding = basePadding + '\t';
-	
+
 	outputLog << basePadding << "ENERGY CONSUMPTION SAVINGS" << std::endl;
 	for (size_t errorCat = 0; errorCat < ErrorCategory::Size; ++errorCat) {
 		outputLog << padding << ErrorCategoryNames[errorCat] << ": ";
@@ -199,7 +220,7 @@ void WriteEnergyConsumptionToLogFile(std::ofstream &outputLog, const std::array<
 		} else {
 			outputLog << (100 - ((energy[ConsumptionType::Approximate][errorCat] / energy[ConsumptionType::Precise][errorCat]) * 100)) << '%';
 		}
-		
+
 		outputLog << std::endl;
 	}
 }*/
@@ -225,7 +246,7 @@ void AddEnergyConsumption(std::array<std::array<double, ErrorCategory::Size>, Co
 }
 
 double CalculateProposedByteSize(const size_t elementCount, const size_t bitDepth) {
-	return(static_cast<double>(elementCount) * bitDepth) / BYTE_SIZE;
+	return (static_cast<double>(elementCount) * bitDepth) / BYTE_SIZE;
 }
 
 bool IsAccessBufferCountVirgin(const std::array<std::array<uint64_t, AccessTypes::Size>, 1>& accessBuffer) {
@@ -236,7 +257,7 @@ bool IsAccessBufferCountVirgin(const std::array<std::array<uint64_t, AccessTypes
 			}
 		}
 	}
-	
+
 	return true;
 }
 
@@ -248,7 +269,7 @@ bool IsAccessBufferCountVirgin(const std::array<std::array<uint64_t, AccessTypes
 			}
 		}
 	}
-	
+
 	return true;
 }
 
@@ -262,7 +283,7 @@ bool WasEnergySpent(const std::array<double, ErrorCategory::Size> &energy) {
 			return true;
 		}
 	}
-	
+
 	return false;
 }
 
@@ -272,15 +293,16 @@ bool WasEnergySpent(const std::array<std::array<double, ErrorCategory::Size>, Co
 			return true;
 		}
 	}
-	
+
 	return false;
 }
 
 void WriteAccessedBytesToFile(std::ofstream &outputLog, const size_t bitDepth, const size_t dataSizeInBytes, const uint64_t accessedBytes, const std::string &accessedType, const std::string &accessScope, const std::string &padding /*= ""*/) {
-	outputLog << padding << accessScope << " " << accessedType << " Software/Proposed Bytes: " << accessedBytes << " / " << FormatDouble(CalculateProposedByteSize(accessedBytes/dataSizeInBytes, bitDepth)) << std::endl;
+	outputLog << padding << accessScope << " " << accessedType << " Software/Proposed Bytes: " << accessedBytes << " / " << FormatDouble(CalculateProposedByteSize(accessedBytes / dataSizeInBytes, bitDepth)) << std::endl;
 }
 
-void WriteEnergyToFile(std::ofstream& outputLog, const double energy, const std::string_view errorCat, const std::string_view consumptionType, const std::string_view padding /*= ""*/) {	outputLog << padding << consumptionType << " " << errorCat << ": ";
+void WriteEnergyToFile(std::ofstream& outputLog, const double energy, const std::string_view errorCat, const std::string_view consumptionType, const std::string_view padding /*= ""*/) {
+	outputLog << padding << consumptionType << " " << errorCat << ": ";
 
 	if (WasEnergySpent(energy)) {
 		outputLog << FormatDouble(energy) << "pJ";
@@ -292,20 +314,20 @@ void WriteEnergyToFile(std::ofstream& outputLog, const double energy, const std:
 }
 
 std::string FormatDouble(const double value) {
-    std::ostringstream oss;
-    
-    oss << std::fixed << std::setprecision(6) << value;
-    std::string str = oss.str();
-    
-    if (str.find('.') != std::string::npos) {
-        str.erase(str.find_last_not_of('0') + 1, std::string::npos);
-        
-        if (str.back() == '.') {
-            str.pop_back();
-        }
-    }
-    
-    return str;
+	std::ostringstream oss;
+
+	oss << std::fixed << std::setprecision(6) << value;
+	std::string str = oss.str();
+
+	if (str.find('.') != std::string::npos) {
+		str.erase(str.find_last_not_of('0') + 1, std::string::npos);
+
+		if (str.back() == '.') {
+			str.pop_back();
+		}
+	}
+
+	return str;
 }
 
 template class PeriodLog<false>;

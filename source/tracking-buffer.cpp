@@ -3,7 +3,7 @@
 
 template <bool isPrecise>
 TrackingBuffer<isPrecise>::TrackingBuffer(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes, const size_t bitDepth, const int64_t configurationId) :
-    BufferInterface(start_address, end_address, dataSizeInBytes, isPrecise),
+	BufferInterface(start_address, end_address, dataSizeInBytes, isPrecise),
 	m_id(id),
 	m_isActive(1),
 	m_periodLog(creationPeriod, bitDepth),
@@ -15,7 +15,7 @@ TrackingBuffer<isPrecise>::TrackingBuffer(const ADDRINT start_address, const ADD
 	}
 
 	if (this->m_initialAddress > this->m_finalAddress) {
-		std::cerr << "ApproxSS Error: On Buffer " << this->m_id << ".  Initial address (" << ((size_t) this->m_initialAddress) << ") must be less than final address (" << ((size_t) this->m_finalAddress)  << ")" << std::endl; //static_cast<size_t>
+		std::cerr << "ApproxSS Error: On Buffer " << this->m_id << ".  Initial address (" << ((size_t) this->m_initialAddress) << ") must be less than final address (" << ((size_t) this->m_finalAddress) << ")" << std::endl; //static_cast<size_t>
 		PIN_ExitProcess(EXIT_FAILURE);
 	}
 
@@ -27,7 +27,7 @@ TrackingBuffer<isPrecise>::TrackingBuffer(const ADDRINT start_address, const ADD
 
 template <bool isPrecise>
 TrackingBuffer<isPrecise>::~TrackingBuffer() {
-    this->CleanLogs();
+	this->CleanLogs();
 }
 
 template <bool isPrecise>
@@ -45,44 +45,33 @@ int64_t TrackingBuffer<isPrecise>::GetBufferId() const {
 //MUST LOCK
 template <bool isPrecise>
 void TrackingBuffer<isPrecise>::StoreCurrentPeriodLog() {
-    if (!this->m_hasLivePeriodLog) {
-        return;
-    }
-    this->m_bufferLogs[this->m_periodLog.m_period] = std::make_unique<PeriodLog<isPrecise>>(this->m_periodLog, this->GetBitDepth());
-    this->m_hasLivePeriodLog = false;
+	const size_t bitDepth = this->GetBitDepth();
+	auto [it, inserted] = this->m_bufferLogs.try_emplace(this->m_periodLog.m_period, this->m_periodLog, bitDepth);
+	if (!inserted) {
+		it->second.MergeFrom(this->m_periodLog, bitDepth);
+	}
 }
 
 //WAS LOCKED
 template <bool isPrecise>
 void TrackingBuffer<isPrecise>::NextPeriod(const int64_t period) {
-	this->StoreCurrentPeriodLog();
-    this->m_periodLog.ResetCounts(period, this->GetBitDepth());
+	this->ResetOrRestorePeriodLog(period);
 }
 
 template <bool isPrecise>
 void TrackingBuffer<isPrecise>::ResetOrRestorePeriodLog(const int64_t period) {
-    if (this->m_hasLivePeriodLog) {
-        if (__builtin_expect(this->m_periodLog.m_period == period, 1)) {
-            return; // mame-period reactivation: m_periodLog is already live in place
-        }
-        this->StoreCurrentPeriodLog();
-    }
-
-    const auto it = this->m_bufferLogs.find(period);
-    if (it != this->m_bufferLogs.cend()) {
-        this->m_periodLog = PeriodLog<isPrecise>(*(it->second.get()), this->GetBitDepth());
-        this->m_bufferLogs.erase(it);
-    } else {
-        this->m_periodLog.ResetCounts(period, this->GetBitDepth());
-    }
-    this->m_hasLivePeriodLog = true;
+	if (__builtin_expect(this->m_periodLog.m_period == period, 1)) {
+		return; // same-period reactivation: m_periodLog is already live in place
+	}
+	this->StoreCurrentPeriodLog();
+	this->m_periodLog.ResetCounts(period, this->GetBitDepth());
 }
 
 //MUST LOCK
 //AND m_isActive MUST BE CHECKED!!!
 template <bool isPrecise>
 void TrackingBuffer<isPrecise>::ReactivateBuffer(const int64_t creationPeriod) {
-    this->ResetOrRestorePeriodLog(creationPeriod);
+	this->ResetOrRestorePeriodLog(creationPeriod);
 }
 
 template <bool isPrecise>
@@ -104,29 +93,37 @@ void TrackingBuffer<isPrecise>::WriteLogHeaderToFile(std::ofstream& outputLog, c
 template <bool isPrecise>
 void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size>& totalTargetAccessesBytes, std::array<uint64_t, ErrorCategory::Size>& totalTargetInjections, const std::string& basePadding) const {
 	const std::string padding = basePadding + '\t';
-	
+	const size_t bitDepth     = this->GetBitDepth();
+
 	outputLog << std::endl;
 	this->WriteLogHeaderToFile(outputLog, basePadding);
 
-	uint64_t activePeriodsCount	= 0;
+	uint64_t activePeriodsCount = 0;
 	std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size> bufferAccessedBytes;
 	std::fill_n(&(bufferAccessedBytes[0][0]), AccessPrecision::Size * AccessTypes::Size, 0);
 
 	const InjectionConfigurationReference& referenceConfiguration = this->GetInjectionConfigurationReference();
 
-	bool emittedLive = !this->m_hasLivePeriodLog;
+	bool emittedLive = false;
 	for (const auto& [periodKey, bufLog] : this->m_bufferLogs) {
-		if (!emittedLive && this->m_periodLog.m_period < periodKey) {
+		if (!emittedLive && this->m_periodLog.m_period <= periodKey) {
 			++activePeriodsCount;
-			this->m_periodLog.WriteAccessLogToFile(outputLog, this->GetBitDepth(), this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+			if (this->m_periodLog.m_period == periodKey) {
+				PeriodLog<isPrecise> merged(bufLog, bitDepth);
+				merged.MergeFrom(this->m_periodLog, bitDepth);
+				merged.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+				emittedLive = true;
+				continue;
+			}
+			this->m_periodLog.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
 			emittedLive = true;
 		}
 		++activePeriodsCount;
-		bufLog->WriteAccessLogToFile(outputLog, this->GetBitDepth(), this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+		bufLog.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
 	}
 	if (!emittedLive) {
 		++activePeriodsCount;
-		this->m_periodLog.WriteAccessLogToFile(outputLog, this->GetBitDepth(), this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+		this->m_periodLog.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
 	}
 
 	if (!IsAccessBufferCountVirgin(bufferAccessedBytes)) {
@@ -134,7 +131,7 @@ void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, s
 		for (size_t i = 0; i < AccessPrecision::Size; ++i) {
 			for (size_t j = 0; j < AccessTypes::Size; ++j) {
 				if (bufferAccessedBytes[i][j]) {
-					WriteAccessedBytesToFile(outputLog, this->GetBitDepth(), this->m_dataSizeInBytes, bufferAccessedBytes[i][j], AccessTypesNames[j], /*"Buffer " +*/ AccessPrecisionNames[i], padding + "\t");
+					WriteAccessedBytesToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes[i][j], AccessTypesNames[j], /*"Buffer " +*/ AccessPrecisionNames[i], padding + "\t");
 					totalTargetAccessesBytes[i][j] += bufferAccessedBytes[i][j];
 				}
 			}
@@ -149,28 +146,37 @@ void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, s
 
 template <bool isPrecise>
 void TrackingBuffer<isPrecise>::WriteEnergyLogToFile(std::ofstream& outputLog, std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size>& totalTargetEnergy, const ConsumptionProfile& respectiveConsumptionProfile, const std::string& basePadding) const {
-	const std::string padding = basePadding + '\t';
-	
+	const std::string padding  = basePadding + '\t';
+	const size_t bitDepth      = this->GetBitDepth();
+	const size_t swBufferBytes = this->GetSoftwareBufferSizeInBytes();
+
 	outputLog << std::endl;
 	this->WriteLogHeaderToFile(outputLog, basePadding);
 
-	uint64_t activePeriodsCount	= 0;
+	uint64_t activePeriodsCount = 0;
 	std::array<std::array<double, ErrorCategory::Size>, ConsumptionType::Size> bufferEnergy;
 	std::fill_n(bufferEnergy.data()->data(), ConsumptionType::Size * ErrorCategory::Size, -std::numeric_limits<double>::denorm_min());
 
-	bool emittedLive = !this->m_hasLivePeriodLog;
+	bool emittedLive = false;
 	for (const auto& [periodKey, bufLog] : this->m_bufferLogs) {
-		if (!emittedLive && this->m_periodLog.m_period < periodKey) {
+		if (!emittedLive && this->m_periodLog.m_period <= periodKey) {
 			++activePeriodsCount;
-			this->m_periodLog.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, this->GetBitDepth(), this->m_dataSizeInBytes, this->GetSoftwareBufferSizeInBytes(), padding);
+			if (this->m_periodLog.m_period == periodKey) {
+				PeriodLog<isPrecise> merged(bufLog, bitDepth);
+				merged.MergeFrom(this->m_periodLog, bitDepth);
+				merged.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, bitDepth, this->m_dataSizeInBytes, swBufferBytes, padding);
+				emittedLive = true;
+				continue;
+			}
+			this->m_periodLog.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, bitDepth, this->m_dataSizeInBytes, swBufferBytes, padding);
 			emittedLive = true;
 		}
 		++activePeriodsCount;
-		bufLog->WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, this->GetBitDepth(), this->m_dataSizeInBytes, this->GetSoftwareBufferSizeInBytes(), padding);
+		bufLog.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, bitDepth, this->m_dataSizeInBytes, swBufferBytes, padding);
 	}
 	if (!emittedLive) {
 		++activePeriodsCount;
-		this->m_periodLog.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, this->GetBitDepth(), this->m_dataSizeInBytes, this->GetSoftwareBufferSizeInBytes(), padding);
+		this->m_periodLog.WriteEnergyLogToFile(outputLog, bufferEnergy, respectiveConsumptionProfile, bitDepth, this->m_dataSizeInBytes, swBufferBytes, padding);
 	}
 
 	if (WasEnergySpent(bufferEnergy)) {

@@ -25,7 +25,7 @@ bool ApproximateBufferMapRecord::RetireBuffer(const bool giveAwayRecords) {
 			this->ReverseAllReadErrors();
 			this->ApplyAllWriteErrors();
 
-			this->StoreCurrentPeriodLog();
+			//this->StoreCurrentPeriodLog(); unnecessary with the way that ResetOrRestore and WriteLogs work
 
 			ApproximateBuffer::GiveAwayRecordsAndBackups(giveAwayRecords);
 
