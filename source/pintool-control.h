@@ -27,10 +27,13 @@ namespace PintoolControl {
     #endif
 
     #if !PIN_LOCKED
-        ADDRINT PIN_FAST_ANALYSIS_CALL StartLevelFastIf();
-        VOID    PIN_FAST_ANALYSIS_CALL StartLevelFastThen();
-        ADDRINT PIN_FAST_ANALYSIS_CALL EndLevelFastIf();
-        VOID    PIN_FAST_ANALYSIS_CALL EndLevelFastThen();
+        VOID PIN_FAST_ANALYSIS_CALL StartLevelFast();
+        #if ENABLE_FAST_READ_SKIP
+            ADDRINT PIN_FAST_ANALYSIS_CALL EndLevelFastIf();
+            VOID    PIN_FAST_ANALYSIS_CALL EndLevelFastThen();
+        #else
+            VOID PIN_FAST_ANALYSIS_CALL EndLevelFast();
+        #endif
     #endif
 }
 

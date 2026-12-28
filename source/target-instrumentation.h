@@ -365,7 +365,8 @@ namespace TargetInstrumentation {
 
         alignas(64) inline HotSlot g_hot[kFastReadSlots]; // 2 x 24 B = 48 B (1 cache line)
         inline SlotMeta            g_meta[kFastReadSlots];
-        inline size_t              g_nextVictim = 0;
+        inline size_t              g_nextVictim       = 0;
+        inline uint32_t            g_armedApproxCount = 0;
 
         template <UINT32 AccessSize>
         inline ADDRINT PIN_FAST_ANALYSIS_CALL CheckOrFastSkipReadSIMD(const ADDRINT ea) {
@@ -410,11 +411,15 @@ namespace TargetInstrumentation {
 
             const uint64_t consumedBytes = g_meta[idx].startBytes - g_hot[idx].budget;
             const uint32_t shift         = g_meta[idx].dataSizeShift;
+            const bool     wasPrecise    = g_meta[idx].isPrecise;
 
             g_hot[idx].span       = 0;
             g_hot[idx].budget     = 0;
             g_meta[idx].buffer    = nullptr;
             g_meta[idx].isPrecise = false;
+            if (!wasPrecise) {
+                --g_armedApproxCount;
+            }
 
             if (consumedBytes > 0) {
                 AccessHandler::CommitFastReadSkip(buf, consumedBytes, consumedBytes >> shift);
@@ -436,6 +441,17 @@ namespace TargetInstrumentation {
                         SyncAndDisarmSlot(i);
                     }
                     return;
+                }
+            }
+        }
+
+        inline void SyncAndDisarmApprox() {
+            if (g_armedApproxCount == 0) {
+                return;
+            }
+            for (size_t i = 0; i < kFastReadSlots; ++i) {
+                if (g_meta[i].buffer != nullptr && !g_meta[i].isPrecise) {
+                    SyncAndDisarmSlot(i);
                 }
             }
         }
@@ -496,14 +512,9 @@ namespace TargetInstrumentation {
             SyncAndDisarmSlot(idx);
             g_hot[idx]  = { base, span, budgetBytes };
             g_meta[idx] = { buf, budgetBytes, dataSizeShift, isPrecise };
-        }
-
-        inline ADDRINT HasAnyArmedSpan() noexcept {
-            ADDRINT any = 0;
-            for (size_t i = 0; i < kFastReadSlots; ++i) {
-                any |= g_hot[i].span;
+            if (!isPrecise) {
+                ++g_armedApproxCount;
             }
-            return any;
         }
 
     } // namespace FastReadSkip

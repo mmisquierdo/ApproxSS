@@ -36,12 +36,8 @@ namespace PintoolControl {
 
 
     VOID enable_global_injection(IF_PIN_LOCKED(const THREADID threadId)) {
-        #if ENABLE_FAST_READ_SKIP
-            FastReadSkip::SyncAndDisarmAll();
-        #endif
-
         #if PIN_LOCKED
-            ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId))); 
+            ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
         #else
             ThreadControl& tdata = PintoolControl::g_mainThreadControl;
         #endif
@@ -50,7 +46,7 @@ namespace PintoolControl {
 
     VOID disable_global_injection(IF_PIN_LOCKED(const THREADID threadId)) {
         #if ENABLE_FAST_READ_SKIP
-            FastReadSkip::SyncAndDisarmAll();
+            FastReadSkip::SyncAndDisarmApprox();
         #endif
 
         #if PIN_LOCKED
@@ -61,55 +57,46 @@ namespace PintoolControl {
         tdata.m_injectionEnabled = false;
     }
 
-#if !PIN_LOCKED
-        ADDRINT PIN_FAST_ANALYSIS_CALL StartLevelFastIf() {
-            const int64_t cur = PintoolControl::g_mainThreadControl.m_level;
-            #if ENABLE_FAST_READ_SKIP
-                const ADDRINT needSync = static_cast<ADDRINT>((cur == 0) & (FastReadSkip::HasAnyArmedSpan() != 0));
-                PintoolControl::g_mainThreadControl.m_level = cur + (needSync ^ 1);
-                return needSync;
-            #else
-                PintoolControl::g_mainThreadControl.m_level = cur + 1;
-                return 0;
-            #endif
+    #if !PIN_LOCKED
+        VOID PIN_FAST_ANALYSIS_CALL StartLevelFast() {
+            ++PintoolControl::g_mainThreadControl.m_level;
         }
 
-        VOID PIN_FAST_ANALYSIS_CALL StartLevelFastThen() {
-            #if ENABLE_FAST_READ_SKIP
-                FastReadSkip::SyncAndDisarmAll();
-            #endif
-            PintoolControl::g_mainThreadControl.m_level++;
-        }
-
-        ADDRINT PIN_FAST_ANALYSIS_CALL EndLevelFastIf() {
-            const int64_t cur = PintoolControl::g_mainThreadControl.m_level;
-            #if ENABLE_FAST_READ_SKIP
-                const ADDRINT needSync = static_cast<ADDRINT>((cur == 1) & (FastReadSkip::HasAnyArmedSpan() != 0));
+        #if ENABLE_FAST_READ_SKIP
+            ADDRINT PIN_FAST_ANALYSIS_CALL EndLevelFastIf() {
+                const int64_t cur = PintoolControl::g_mainThreadControl.m_level;
+                const ADDRINT needSync = static_cast<ADDRINT>((cur == 1) & (FastReadSkip::g_armedApproxCount != 0));
                 PintoolControl::g_mainThreadControl.m_level = cur - (needSync ^ 1);
                 return needSync;
-            #else
-                PintoolControl::g_mainThreadControl.m_level = cur - 1;
-                return 0;
-            #endif
-        }
+            }
 
-        VOID PIN_FAST_ANALYSIS_CALL EndLevelFastThen() {
-            #if ENABLE_FAST_READ_SKIP
-                FastReadSkip::SyncAndDisarmAll();
-            #endif
-            PintoolControl::g_mainThreadControl.m_level--;
-        }
+            VOID PIN_FAST_ANALYSIS_CALL EndLevelFastThen() {
+                FastReadSkip::SyncAndDisarmApprox();
+                PintoolControl::g_mainThreadControl.m_level--;
+            }
+        #else
+            VOID PIN_FAST_ANALYSIS_CALL EndLevelFast() {
+                --PintoolControl::g_mainThreadControl.m_level;
+            }
+        #endif
     #endif
 
     VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level) {
-        #if ENABLE_FAST_READ_SKIP
-            FastReadSkip::SyncAndDisarmAll();
-        #endif
-
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
         #else
             ThreadControl& tdata = PintoolControl::g_mainThreadControl;
+        #endif
+
+        #if ENABLE_FAST_READ_SKIP
+            #if BUFFERS_LAYERED_COUNTER
+                if (!TargetInstrumentation::g_disableTargetMemCount) {
+                    FastReadSkip::SyncAndDisarmAll();
+                } else
+            #endif
+            if (tdata.m_level == 0) {
+                FastReadSkip::SyncAndDisarmApprox();
+            }
         #endif
 
         tdata.m_level++;
@@ -134,14 +121,21 @@ namespace PintoolControl {
     }
 
     VOID end_level(IF_PIN_LOCKED(const THREADID threadId)) {
-        #if ENABLE_FAST_READ_SKIP
-            FastReadSkip::SyncAndDisarmAll();
-        #endif
-
         #if PIN_LOCKED
             ThreadControl& tdata = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
         #else
             ThreadControl& tdata = PintoolControl::g_mainThreadControl;
+        #endif
+
+        #if ENABLE_FAST_READ_SKIP
+            #if BUFFERS_LAYERED_COUNTER
+                if (!TargetInstrumentation::g_disableTargetMemCount) {
+                    FastReadSkip::SyncAndDisarmAll();
+                } else
+            #endif
+            if (tdata.m_level == 1) {
+                FastReadSkip::SyncAndDisarmApprox();
+            }
         #endif
 
         tdata.m_level--;
@@ -164,7 +158,7 @@ namespace PintoolControl {
             }
         #endif
     }
-
+    
     VOID next_period(const bool isLinearIncrement, const int64_t orNewSetValue) {
         #if ENABLE_FAST_READ_SKIP
             FastReadSkip::SyncAndDisarmAll();

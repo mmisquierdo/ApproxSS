@@ -111,7 +111,7 @@ namespace TargetInstrumentation {
 	static const char   kMarkerNamespace[]  = "ApproxSS::";
 	static const size_t kMarkerNamespaceLen = sizeof(kMarkerNamespace) - 1;
 
-VOID Routine(const RTN rtn, VOID* v) {
+    VOID Routine(const RTN rtn, VOID* v) {
 		std::string rawName = RTN_Name(rtn);
 
 		// Fast-reject: both Itanium (_ZN8ApproxSS...) and MSVC (...ApproxSS@@...)
@@ -177,15 +177,8 @@ VOID Routine(const RTN rtn, VOID* v) {
 				const INS head = RTN_InsHead(rtn);
 				if (INS_Valid(head)) {
 					if (funcName == "start_level") {
-						#if ENABLE_FAST_READ_SKIP
-							INS_InsertIfCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::StartLevelFastIf,
-							                 IARG_FAST_ANALYSIS_CALL, IARG_END);
-							INS_InsertThenCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::StartLevelFastThen,
-							                   IARG_FAST_ANALYSIS_CALL, IARG_END);
-						#else
-							INS_InsertCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::StartLevelFastIf,
-							               IARG_FAST_ANALYSIS_CALL, IARG_END);
-						#endif
+						INS_InsertCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::StartLevelFast,
+						               IARG_FAST_ANALYSIS_CALL, IARG_END);
 					} else {
 						#if ENABLE_FAST_READ_SKIP
 							INS_InsertIfCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::EndLevelFastIf,
@@ -193,7 +186,7 @@ VOID Routine(const RTN rtn, VOID* v) {
 							INS_InsertThenCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::EndLevelFastThen,
 							                   IARG_FAST_ANALYSIS_CALL, IARG_END);
 						#else
-							INS_InsertCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::EndLevelFastIf,
+							INS_InsertCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::EndLevelFast,
 							               IARG_FAST_ANALYSIS_CALL, IARG_END);
 						#endif
 					}
