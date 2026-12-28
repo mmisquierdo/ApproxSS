@@ -118,10 +118,15 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
             size_t m_writeSupportRecordsCapacity = 0;
         #endif
 
-		static constexpr size_t kMaxDirtyIndices = 1024;
-        std::vector<uint32_t> m_dirtyIndices;
-        bool m_dirtyListOverflow = false;
-        bool m_hasDirtyWrites    = false;
+		struct DirtySpan {
+			uint32_t start;
+			uint32_t len;
+		};
+
+		static constexpr size_t kMaxDirtySpans = 1024;
+		std::vector<DirtySpan> m_dirtySpans;
+		bool m_dirtyListOverflow = false;
+		bool m_hasDirtyWrites    = false;
 
 		size_t m_highestInjectedElement;
 		size_t m_lowestInjectedElement;
@@ -152,6 +157,52 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 		void HandleMemoryReadSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
 		void HandleMemoryWriteSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
 
+
+		[[gnu::always_inline]] inline void RecordDirtySpan(const size_t start, const size_t len) noexcept {
+			if (__builtin_expect(this->m_dirtyListOverflow || len == 0, 0)) {
+				return;
+			}
+			if (__builtin_expect(
+					(start + len) > std::numeric_limits<uint32_t>::max(), 0)) {
+				this->m_dirtyListOverflow = true;
+				return;
+			}
+			const uint32_t s = static_cast<uint32_t>(start);
+			const uint32_t l = static_cast<uint32_t>(len);
+			if (!this->m_dirtySpans.empty()) {
+				DirtySpan& back = this->m_dirtySpans.back();
+				if (back.start + back.len == s) {
+					back.len += l;
+					return;
+				}
+			}
+			if (__builtin_expect(this->m_dirtySpans.size() < kMaxDirtySpans, 1)) {
+				this->m_dirtySpans.push_back(DirtySpan{ s, l });
+			} else {
+				this->m_dirtyListOverflow = true;
+			}
+		}
+
+		#if LSB_DROPPING
+			void MarkReadFaultInjected(uint8_t* const data) override {
+				const size_t elementIndex = this->GetIndexFromAddress(reinterpret_cast<ADDRINT>(data));
+				this->m_records[elementIndex].errorStatus = ErrorStatus::Read;
+			}
+
+			void BackupAndMaskLSBDropRange(
+				size_t firstElementIndex,
+				size_t numElements,
+				uint8_t* __restrict__ data,
+				size_t dataSize,
+				uint8_t lsbMask) noexcept;
+
+			void PrepareLSBDropOverlapRange(
+				size_t firstElementIndex,
+				size_t numElements,
+				uint8_t* __restrict__ data,
+				size_t dataSize,
+				uint8_t lsbMask) noexcept;
+		#endif
 	public:
 		ApproximateBufferArrayRecord(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
 								const InjectionConfigurationReference& injectorCfg);

@@ -468,6 +468,73 @@ class CustomInjector : public FaultInjector {
 			}
 		#endif
 
+		#if LSB_DROPPING
+			[[gnu::noinline, gnu::cold]] void InjectFaultBatchAfterLSBDropSlow(
+				size_t errorCat,
+				uint8_t* const __restrict__ data,
+				size_t numElements,
+				size_t dataSize,
+				uint8_t* const __restrict__ recordStatusBytes,
+				uint8_t readStatusValue
+				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+
+			template <size_t Cat>
+			[[gnu::always_inline]] inline bool CanBatchAfterLSBDrop() const noexcept {
+				static_assert(Cat < ErrorCategory::Size, "Invalid ErrorCategory");
+				const auto& plan      = *this->m_streams[Cat].plan;
+				const size_t bitDepth = this->m_bitDepth;
+				if (!plan.hasActiveBer || bitDepth == 0 || this->m_LSBDropped >= bitDepth) {
+					return true; // LSB drop only, zero BER flips
+				}
+				if (bitDepth > 64) {
+					return false;
+				}
+				#if MULTIPLE_BER_ELEMENT
+					return plan.mode == InjectionSampling::SkipMode::GeometricSkipNoAlways;
+				#else
+					return (plan.ber < 1.0) && plan.useGeometric;
+				#endif
+			}
+
+			// Assumes caller has already backed up & LSB-masked all numElements and marked them ErrorStatus::LSBDrop.
+			// Consumes the exact same RNG draws as calling InjectFaultSlow numElements times.
+			template <size_t Cat>
+			[[gnu::always_inline]] inline void InjectFaultBatchAfterLSBDrop(
+				uint8_t* const __restrict__ data,
+				const size_t numElements,
+				const size_t dataSize,
+				uint8_t* const __restrict__ recordStatusBytes,
+				const uint8_t readStatusValue
+				IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+			{
+				static_assert(Cat < ErrorCategory::Size, "Invalid ErrorCategory");
+				if (__builtin_expect(numElements == 0, 0)) {
+					return;
+				}
+
+				SkipStream& s = this->m_streams[Cat];
+				#if MULTIPLE_BER_ELEMENT
+					if (__builtin_expect(s.slowSkipBudget >= numElements, 1)) {
+						g_injectionCalls += numElements;
+						s.slowSkipBudget -= numElements;
+						return;
+					}
+				#else
+					const size_t activeBits  = (this->m_bitDepth > this->m_LSBDropped) ? (this->m_bitDepth - this->m_LSBDropped) : 0;
+					const uint64_t totalBits = static_cast<uint64_t>(numElements) * activeBits;
+					if (__builtin_expect(s.slowSkipBudget >= totalBits && s.initialized, 1)) {
+						g_injectionCalls += numElements;
+						s.slowSkipBudget -= totalBits;
+						return;
+					}
+				#endif
+
+				this->InjectFaultBatchAfterLSBDropSlow(
+					Cat, data, numElements, dataSize, recordStatusBytes, readStatusValue
+					IF_COMMA_LOGGING_FAULTS(injectedByBit));
+			}
+		#endif
+
 		static const ZigguratExp1 zigguratExp1;
 		static FastRng64 fastRng;
 };

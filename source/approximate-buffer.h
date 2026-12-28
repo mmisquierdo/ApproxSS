@@ -62,6 +62,10 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 
 		virtual void BackupReadData(uint8_t* const data IF_COMMA_LSBDROPPED(const bool isLSBDrop = false)) = 0;
 
+		#if LSB_DROPPING
+			virtual void MarkReadFaultInjected(uint8_t* const /*data*/) {}
+		#endif
+
 		void NextPeriod(const int64_t period) override;
 		void ReactivateBuffer(const int64_t creationPeriod) override;
 };

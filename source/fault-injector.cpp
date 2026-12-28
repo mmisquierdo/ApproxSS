@@ -360,6 +360,9 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 				}
 			}
 			#if LSB_DROPPING
+				if (injected && hasLSBDropping && toBackup) {
+					toBackup->MarkReadFaultInjected(data);
+				}
 				return injected || hasLSBDropping;
 			#else
 				return;
@@ -400,6 +403,11 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 			CustomInjector::ApplyFlipMask(
 				data, bitDepth, flipMask, backupTarget
 				IF_COMMA_LOGGING_FAULTS(injectedByBit));
+			#if LSB_DROPPING
+				if (isBackedUp && toBackup) {
+					toBackup->MarkReadFaultInjected(data);
+				}
+			#endif
 		}
 
 		#if LSB_DROPPING
@@ -473,6 +481,54 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 				IF_COMMA_LOGGING_FAULTS(injectedByBit));
 		}
 	}
+
+	#if LSB_DROPPING
+		void CustomInjector::InjectFaultBatchAfterLSBDropSlow(
+			const size_t errorCat,
+			uint8_t* const __restrict__ data,
+			const size_t numElements,
+			const size_t dataSize,
+			uint8_t* const __restrict__ recordStatusBytes,
+			const uint8_t readStatusValue
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			g_injectionCalls += numElements;
+
+			SkipStream& s       = this->m_streams[errorCat];
+			const BerPlan& plan = *s.plan;
+			const size_t bitDepth = this->m_bitDepth;
+
+			if (__builtin_expect(!plan.hasActiveBer || bitDepth == 0 || this->m_LSBDropped >= bitDepth, 0)) {
+				return;
+			}
+
+			if (__builtin_expect(!s.initialized, 0)) {
+				s.initialized    = true;
+				s.slowSkipBudget = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+				if (__builtin_expect(s.slowSkipBudget >= numElements, 1)) {
+					s.slowSkipBudget -= numElements;
+					return;
+				}
+			}
+
+			size_t elem = static_cast<size_t>(s.slowSkipBudget);
+			while (elem < numElements) {
+				const uint64_t flipMask = CustomInjector::SampleConditionalBits(plan);
+				CustomInjector::ApplyFlipMask(
+					data + elem * dataSize, bitDepth, flipMask, nullptr
+					IF_COMMA_LOGGING_FAULTS(injectedByBit));
+				recordStatusBytes[elem] = readStatusValue;
+
+				const uint64_t skip    = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+				const size_t remaining = numElements - elem - 1;
+				if (__builtin_expect(skip >= remaining, 1)) {
+					s.slowSkipBudget = skip - remaining;
+					return;
+				}
+				elem += 1 + static_cast<size_t>(skip);
+			}
+		}
+	#endif
 #else
 	uint64_t CustomInjector::SampleUniformHits(
 		uint64_t& bitsUntilNextFault,
@@ -751,6 +807,62 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 				IF_COMMA_LOGGING_FAULTS(injectedByBit));
 		}
 	}
+
+	#if LSB_DROPPING
+		void CustomInjector::InjectFaultBatchAfterLSBDropSlow(
+			const size_t errorCat,
+			uint8_t* const __restrict__ data,
+			const size_t numElements,
+			const size_t dataSize,
+			uint8_t* const __restrict__ recordStatusBytes,
+			const uint8_t readStatusValue
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+		{
+			g_injectionCalls += numElements;
+
+			SkipStream& s           = this->m_streams[errorCat];
+			const UniformPlan& plan = *s.plan;
+			const size_t bitDepth   = this->m_bitDepth;
+			const size_t countStart = this->m_LSBDropped;
+
+			if (__builtin_expect(!plan.hasActiveBer || bitDepth == 0 || countStart >= bitDepth, 0)) {
+				return;
+			}
+
+			const size_t activeBits  = bitDepth - countStart;
+			const uint64_t totalBits = static_cast<uint64_t>(numElements) * activeBits;
+
+			if (__builtin_expect(!s.initialized, 0)) {
+				s.initialized    = true;
+				s.slowSkipBudget = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+				if (__builtin_expect(s.slowSkipBudget >= totalBits, 1)) {
+					s.slowSkipBudget -= totalBits;
+					return;
+				}
+			}
+
+			size_t elem      = static_cast<size_t>(s.slowSkipBudget / activeBits);
+			s.slowSkipBudget = s.slowSkipBudget % activeBits;
+
+			while (true) {
+				const uint64_t flipMask = CustomInjector::SampleUniformHits(
+					s.slowSkipBudget, plan.negInvLogSurvival, countStart, bitDepth);
+				CustomInjector::ApplyFlipMask(
+					data + elem * dataSize, bitDepth, flipMask, nullptr
+					IF_COMMA_LOGGING_FAULTS(injectedByBit));
+				recordStatusBytes[elem] = readStatusValue;
+
+				const uint64_t remainingBits = static_cast<uint64_t>(numElements - elem - 1) * activeBits;
+				if (__builtin_expect(s.slowSkipBudget >= remainingBits, 1)) {
+					s.slowSkipBudget -= remainingBits;
+					return;
+				}
+
+				elem            += 1 + static_cast<size_t>(s.slowSkipBudget / activeBits);
+				s.slowSkipBudget = s.slowSkipBudget % activeBits;
+			}
+		}
+	#endif
 #endif
 
 IF_LSBDROPPED_ELSE(bool, void) CustomInjector::InjectFault(//TODO: REMOVE!
