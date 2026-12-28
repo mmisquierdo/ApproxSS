@@ -17,10 +17,26 @@ namespace BorrowedMemory {
 }
 
 //WAS LOCKED
-ApproximateBufferArrayRecord::ApproximateBufferArrayRecord(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
-						  	const InjectionConfigurationReference& injectorCfg) : 
-							ApproximateBuffer(start_address, end_address, id, creationPeriod, dataSizeInBytes, injectorCfg) {	
-	this->InitializeRecordsAndBackups(creationPeriod);
+ApproximateBufferArrayRecord::ApproximateBufferArrayRecord(
+	const ADDRINT start_address,
+	const ADDRINT end_address,
+	const int64_t id,
+	const int64_t creationPeriod,
+	const size_t dataSizeInBytes,
+	const InjectionConfigurationReference& injectorCfg)
+	: ApproximateBuffer(start_address, end_address, id, creationPeriod, dataSizeInBytes, injectorCfg),
+	  m_numElements(this->GetNumberOfElements())
+{
+	this->m_recordsBucket     = BorrowedMemory::InjectionRecordPool::BucketFor(this->m_numElements, this->m_recordsRoundedCap);
+	this->m_readBackupsBucket = BorrowedMemory::ReadBackupsPool::BucketFor(this->m_numElements * this->m_minimumReadBackupSize, this->m_readBackupsRoundedCap);
+	#if LOG_FAULTS
+		this->m_writeSupportBucket = BorrowedMemory::WriteSupportRecordPool::BucketFor(this->m_numElements, this->m_writeSupportRoundedCap);
+	#endif
+
+	this->m_lowestInjectedElement  = this->m_numElements;
+	this->m_highestInjectedElement = 0;
+	this->AcquireSlabsFromPool();
+
 	#if LSB_DROPPING
 		this->m_backupMaskKernel = SimdBufferKernels::SelectBackupMaskKernel(
 			this->m_dataSizeInBytes, this->m_minimumReadBackupSize);
@@ -29,54 +45,44 @@ ApproximateBufferArrayRecord::ApproximateBufferArrayRecord(const ADDRINT start_a
 		this->m_dataSizeInBytes, this->m_minimumReadBackupSize);
 }
 
-//WAS LOCKED (INDIRECTLY)
 ApproximateBufferArrayRecord::~ApproximateBufferArrayRecord() {
+	if (this->m_inRetentionCache) {
+		this->UnlinkFromRetentionCache();
+	}
 	ApproximateBufferArrayRecord::RetireBuffer(false);
-	ApproximateBuffer::~ApproximateBuffer();
 }
 
 //MUST LOCK
-void ApproximateBufferArrayRecord::InitializeRecordsAndBackups(const int64_t period) {
-    this->m_lowestInjectedElement  = this->GetIndexFromAddress(this->m_finalAddress);
-    this->m_highestInjectedElement = this->GetIndexFromAddress(this->m_initialAddress);
-    this->m_dirtySpans.clear();
-    this->m_dirtyListOverflow = false;
-    this->m_hasDirtyWrites    = false;
+void ApproximateBufferArrayRecord::InitializeRecordsAndBackups(const int64_t /*period*/) {
+	this->m_lowestInjectedElement  = this->m_numElements;
+	this->m_highestInjectedElement = 0;
+	this->m_dirtySpans.clear();
+	this->m_dirtyListOverflow = false;
+	this->m_hasDirtyWrites    = false;
 
-    this->m_records = BorrowedMemory::g_injectionRecords.Acquire(this->GetNumberOfElements(), this->m_recordsCapacity);
-    this->m_readBackups = BorrowedMemory::g_readBackups.Acquire(this->GetTotalNecessaryReadBackupSize(), this->m_readBackupsCapacity);
-
-	#if LOG_FAULTS
-        this->m_writeSupportRecords = BorrowedMemory::g_writeSupportRecordPool.Acquire(this->GetNumberOfElements(), this->m_writeSupportRecordsCapacity);
-    #endif
+	if (__builtin_expect(this->m_inRetentionCache, 1)) {
+		this->UnlinkFromRetentionCache();
+	} else {
+		this->AcquireSlabsFromPool();
+	}
 }
 
 //MUST LOCK
 void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAwayRecords) {
-    ApproximateBuffer::GiveAwayRecordsAndBackups(giveAwayRecords);
-
-    if (giveAwayRecords) {
-        BorrowedMemory::g_injectionRecords.Release(std::move(this->m_records), this->m_recordsCapacity);
-        BorrowedMemory::g_readBackups.Release(std::move(this->m_readBackups), this->m_readBackupsCapacity);
-
-        #if LOG_FAULTS
-            BorrowedMemory::g_writeSupportRecordPool.Release(std::move(this->m_writeSupportRecords), this->m_writeSupportRecordsCapacity);
-        #endif
-    } else {
-        this->m_records.reset();
-        this->m_readBackups.reset();
-
-        #if LOG_FAULTS
-            this->m_writeSupportRecords.reset();
-        #endif
-    }
-
-    this->m_recordsCapacity     = 0;
-    this->m_readBackupsCapacity = 0;
-
-    #if LOG_FAULTS
-        this->m_writeSupportRecordsCapacity = 0;
-    #endif
+	if (__builtin_expect(giveAwayRecords, 1)) {
+		if (__builtin_expect(this->m_records != nullptr, 1)) {
+			this->PushToRetentionCache();
+		}
+	} else {
+		if (this->m_inRetentionCache) {
+			this->UnlinkFromRetentionCache();
+		}
+		this->m_records.reset();
+		this->m_readBackups.reset();
+		#if LOG_FAULTS
+			this->m_writeSupportRecords.reset();
+		#endif
+	}
 }
 
 //WAS LOCKED
@@ -203,12 +209,18 @@ bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 
 //WAS LOCKED
 void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
-	if (this->m_isActive == 0) { //failsafe againt repeated reactivations
-		ApproximateBuffer::ReactivateBuffer(period);
-		ApproximateBufferArrayRecord::InitializeRecordsAndBackups(period);
+	if (__builtin_expect(this->m_isActive == 0, 1)) {
+		this->ResetOrRestorePeriodLog(period);
+		this->m_lowestInjectedElement  = this->m_numElements;
+		this->m_highestInjectedElement = 0;
+		if (__builtin_expect(this->m_inRetentionCache, 1)) {
+			this->UnlinkFromRetentionCache();
+		} else {
+			this->AcquireSlabsFromPool();
+		}
 	}
 
-	this->m_isActive++;	
+	this->m_isActive++;
 }
 
 #if ENABLE_FAST_READ_SKIP

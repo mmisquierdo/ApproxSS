@@ -69,8 +69,7 @@ namespace BorrowedMemory {
 				return 1 + (msb - kMinLog2) * (size_t(1) << kSubBits) + sub;
 			}
 
-			inline std::unique_ptr<T[]> Acquire(size_t needed, size_t& outCap) {
-				const size_t bucket = BucketFor(needed, outCap);
+			inline std::unique_ptr<T[]> AcquireFromBucket(const size_t bucket, const size_t cap) {
 				auto& stack = m_buckets[bucket];
 				if (__builtin_expect(!stack.empty(), 1)) {
 					std::unique_ptr<T[]> ptr = std::move(stack.back());
@@ -78,17 +77,27 @@ namespace BorrowedMemory {
 					return ptr;
 				}
 				if constexpr (ZeroInit) {
-					return std::make_unique<T[]>(outCap);
+					return std::make_unique<T[]>(cap);
 				} else {
-					return std::unique_ptr<T[]>(new T[outCap]);
+					return std::unique_ptr<T[]>(new T[cap]);
 				}
+			}
+
+			inline void ReleaseToBucket(std::unique_ptr<T[]> ptr, const size_t bucket) {
+				if (!ptr) { return; }
+				m_buckets[bucket].push_back(std::move(ptr));
+			}
+
+			inline std::unique_ptr<T[]> Acquire(size_t needed, size_t& outCap) {
+				const size_t bucket = BucketFor(needed, outCap);
+				return AcquireFromBucket(bucket, outCap);
 			}
 
 			inline void Release(std::unique_ptr<T[]> ptr, size_t cap) {
 				if (!ptr) { return; }
 				size_t roundedCap = 0;
 				const size_t bucket = BucketFor(cap, roundedCap);
-				m_buckets[bucket].push_back(std::move(ptr));
+				ReleaseToBucket(std::move(ptr), bucket);
 			}
 
 		private:
@@ -110,14 +119,81 @@ namespace BorrowedMemory {
 class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 	protected: 
 		std::unique_ptr<InjectionRecord[]> m_records;
-        std::unique_ptr<uint8_t[]> m_readBackups;
-        size_t m_recordsCapacity     = 0;
-        size_t m_readBackupsCapacity = 0;
+		std::unique_ptr<uint8_t[]>         m_readBackups;
+		const size_t m_numElements;
+		size_t m_recordsBucket     = 0;
+		size_t m_recordsRoundedCap = 0;
+		size_t m_readBackupsBucket     = 0;
+		size_t m_readBackupsRoundedCap = 0;
 
 		#if LOG_FAULTS
-            std::unique_ptr<WriteSupportRecord[]> m_writeSupportRecords;
-            size_t m_writeSupportRecordsCapacity = 0;
-        #endif
+			std::unique_ptr<WriteSupportRecord[]> m_writeSupportRecords;
+			size_t m_writeSupportBucket     = 0;
+			size_t m_writeSupportRoundedCap = 0;
+		#endif
+
+		// Bounded O(1) LRU retention cache for retired buffers' clean slabs.
+		// Protected by g_pinLock when PIN_LOCKED is enabled.
+		static constexpr size_t kMaxRetainedBuffers = 32;
+		static inline ApproximateBufferArrayRecord* s_retainedHead  = nullptr;
+		static inline ApproximateBufferArrayRecord* s_retainedTail  = nullptr;
+		static inline size_t                        s_retainedCount = 0;
+
+		ApproximateBufferArrayRecord* m_retainedPrev     = nullptr;
+		ApproximateBufferArrayRecord* m_retainedNext     = nullptr;
+		bool                          m_inRetentionCache = false;
+
+		inline void AcquireSlabsFromPool() {
+			this->m_records     = BorrowedMemory::g_injectionRecords.AcquireFromBucket(this->m_recordsBucket, this->m_recordsRoundedCap);
+			this->m_readBackups = BorrowedMemory::g_readBackups.AcquireFromBucket(this->m_readBackupsBucket, this->m_readBackupsRoundedCap);
+			#if LOG_FAULTS
+				this->m_writeSupportRecords = BorrowedMemory::g_writeSupportRecordPool.AcquireFromBucket(this->m_writeSupportBucket, this->m_writeSupportRoundedCap);
+			#endif
+		}
+
+		inline void ReleaseSlabsToPool() {
+			BorrowedMemory::g_injectionRecords.ReleaseToBucket(std::move(this->m_records), this->m_recordsBucket);
+			BorrowedMemory::g_readBackups.ReleaseToBucket(std::move(this->m_readBackups), this->m_readBackupsBucket);
+			#if LOG_FAULTS
+				BorrowedMemory::g_writeSupportRecordPool.ReleaseToBucket(std::move(this->m_writeSupportRecords), this->m_writeSupportBucket);
+			#endif
+		}
+
+		inline void UnlinkFromRetentionCache() noexcept {
+			ApproximateBufferArrayRecord* const prev = this->m_retainedPrev;
+			ApproximateBufferArrayRecord* const next = this->m_retainedNext;
+			if (prev != nullptr) {
+				prev->m_retainedNext = next;
+			} else {
+				s_retainedHead = next;
+			}
+			if (next != nullptr) {
+				next->m_retainedPrev = prev;
+			} else {
+				s_retainedTail = prev;
+			}
+			this->m_retainedPrev     = nullptr;
+			this->m_retainedNext     = nullptr;
+			this->m_inRetentionCache = false;
+			--s_retainedCount;
+		}
+
+		inline void PushToRetentionCache() {
+			this->m_retainedPrev = nullptr;
+			this->m_retainedNext = s_retainedHead;
+			if (s_retainedHead != nullptr) {
+				s_retainedHead->m_retainedPrev = this;
+			} else {
+				s_retainedTail = this;
+			}
+			s_retainedHead           = this;
+			this->m_inRetentionCache = true;
+			if (__builtin_expect(++s_retainedCount > kMaxRetainedBuffers, 0)) {
+				ApproximateBufferArrayRecord* const victim = s_retainedTail;
+				victim->UnlinkFromRetentionCache();
+				victim->ReleaseSlabsToPool();
+			}
+		}
 
 		using DirtySpan = SimdBufferKernels::DirtySpan;
 

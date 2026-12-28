@@ -23,7 +23,7 @@ int64_t ApproximateBuffer::GetConfigurationId() const {
 
 //WAS LOCKED
 ApproximateBuffer::~ApproximateBuffer() {
-	TrackingBuffer<false>::~TrackingBuffer();
+	//TrackingBuffer<false>::~TrackingBuffer();
 	//this->CleanLogs();
 }
 
