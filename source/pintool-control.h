@@ -25,6 +25,13 @@ namespace PintoolControl {
         VOID ThreadStart(const THREADID threadId, CONTEXT * ctxt, const INT32 flags, VOID * v);
         VOID ThreadFini(const THREADID threadId, CONTEXT const * const ctxt, const INT32 code, VOID * v);
     #endif
+
+    #if !PIN_LOCKED
+        ADDRINT PIN_FAST_ANALYSIS_CALL StartLevelFastIf();
+        VOID    PIN_FAST_ANALYSIS_CALL StartLevelFastThen();
+        ADDRINT PIN_FAST_ANALYSIS_CALL EndLevelFastIf();
+        VOID    PIN_FAST_ANALYSIS_CALL EndLevelFastThen();
+    #endif
 }
 
 #include "target-instrumentation.h"

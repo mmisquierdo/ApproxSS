@@ -220,6 +220,22 @@ namespace TargetInstrumentation {
         }
     } // namespace detail
 
+    inline void AddTargetBoundSlot(const size_t idx, const ADDRINT b, const ADDRINT e) noexcept {
+        if constexpr (TARGET_RANGE_SLOTS > 0) {
+            if (__builtin_expect(e > b, 1)) {
+                g_targetBounds.slots[idx] = MakeTargetSlot(b, e);
+            }
+        }
+    }
+
+    inline void RemoveTargetBoundSlot(const size_t idx, const size_t preSize) noexcept {
+        if constexpr (TARGET_RANGE_SLOTS > 0) {
+            const size_t last = preSize - 1;
+            g_targetBounds.slots[idx]  = g_targetBounds.slots[last];
+            g_targetBounds.slots[last] = TargetRangeSlot{};
+        }
+    }
+
     inline void UpdateTargetBounds(const ThreadControl& mainThread) noexcept {
         TargetBounds next{};
 
@@ -480,6 +496,14 @@ namespace TargetInstrumentation {
             SyncAndDisarmSlot(idx);
             g_hot[idx]  = { base, span, budgetBytes };
             g_meta[idx] = { buf, budgetBytes, dataSizeShift, isPrecise };
+        }
+
+        inline ADDRINT HasAnyArmedSpan() noexcept {
+            ADDRINT any = 0;
+            for (size_t i = 0; i < kFastReadSlots; ++i) {
+                any |= g_hot[i].span;
+            }
+            return any;
         }
 
     } // namespace FastReadSkip

@@ -61,6 +61,46 @@ namespace PintoolControl {
         tdata.m_injectionEnabled = false;
     }
 
+#if !PIN_LOCKED
+        ADDRINT PIN_FAST_ANALYSIS_CALL StartLevelFastIf() {
+            const int64_t cur = PintoolControl::g_mainThreadControl.m_level;
+            #if ENABLE_FAST_READ_SKIP
+                const ADDRINT needSync = static_cast<ADDRINT>((cur == 0) & (FastReadSkip::HasAnyArmedSpan() != 0));
+                PintoolControl::g_mainThreadControl.m_level = cur + (needSync ^ 1);
+                return needSync;
+            #else
+                PintoolControl::g_mainThreadControl.m_level = cur + 1;
+                return 0;
+            #endif
+        }
+
+        VOID PIN_FAST_ANALYSIS_CALL StartLevelFastThen() {
+            #if ENABLE_FAST_READ_SKIP
+                FastReadSkip::SyncAndDisarmAll();
+            #endif
+            PintoolControl::g_mainThreadControl.m_level++;
+        }
+
+        ADDRINT PIN_FAST_ANALYSIS_CALL EndLevelFastIf() {
+            const int64_t cur = PintoolControl::g_mainThreadControl.m_level;
+            #if ENABLE_FAST_READ_SKIP
+                const ADDRINT needSync = static_cast<ADDRINT>((cur == 1) & (FastReadSkip::HasAnyArmedSpan() != 0));
+                PintoolControl::g_mainThreadControl.m_level = cur - (needSync ^ 1);
+                return needSync;
+            #else
+                PintoolControl::g_mainThreadControl.m_level = cur - 1;
+                return 0;
+            #endif
+        }
+
+        VOID PIN_FAST_ANALYSIS_CALL EndLevelFastThen() {
+            #if ENABLE_FAST_READ_SKIP
+                FastReadSkip::SyncAndDisarmAll();
+            #endif
+            PintoolControl::g_mainThreadControl.m_level--;
+        }
+    #endif
+
     VOID start_level(IF_PIN_LOCKED_COMMA(const THREADID threadId) const int64_t level) {
         #if ENABLE_FAST_READ_SKIP
             FastReadSkip::SyncAndDisarmAll();
@@ -74,16 +114,23 @@ namespace PintoolControl {
 
         tdata.m_level++;
 
-        if (!TargetInstrumentation::g_disableOverallMemCount) {
+        const bool trackOverall = !TargetInstrumentation::g_disableOverallMemCount;
+        if (trackOverall) {
             g_layerTrie.FlushOverall(g_accessCounter);
         }
         #if BUFFERS_LAYERED_COUNTER
-            if (!TargetInstrumentation::g_disableTargetMemCount) {
+            const bool trackTarget = !TargetInstrumentation::g_disableTargetMemCount;
+            if (trackTarget) {
                 g_layerTrie.FlushBuffers(g_buffersAccessCounter);
             }
+            if (trackOverall || trackTarget) {
+                g_layerTrie.StartLevel(level);
+            }
+        #else
+            if (trackOverall) {
+                g_layerTrie.StartLevel(level);
+            }
         #endif
-
-        g_layerTrie.StartLevel(level);
     }
 
     VOID end_level(IF_PIN_LOCKED(const THREADID threadId)) {
@@ -99,16 +146,23 @@ namespace PintoolControl {
 
         tdata.m_level--;
 
-        if (!TargetInstrumentation::g_disableOverallMemCount) {
+        const bool trackOverall = !TargetInstrumentation::g_disableOverallMemCount;
+        if (trackOverall) {
             g_layerTrie.FlushOverall(g_accessCounter);
         }
         #if BUFFERS_LAYERED_COUNTER
-            if (!TargetInstrumentation::g_disableTargetMemCount) {
+            const bool trackTarget = !TargetInstrumentation::g_disableTargetMemCount;
+            if (trackTarget) {
                 g_layerTrie.FlushBuffers(g_buffersAccessCounter);
             }
+            if (trackOverall || trackTarget) {
+                g_layerTrie.EndLevel();
+            }
+        #else
+            if (trackOverall) {
+                g_layerTrie.EndLevel();
+            }
         #endif
-
-        g_layerTrie.EndLevel();
     }
 
     VOID next_period(const bool isLinearIncrement, const int64_t orNewSetValue) {
@@ -188,16 +242,26 @@ namespace PintoolControl {
                 const ADDRINT end,
                 const bool giveAwayRecords,
                 const bool conditionalErase,
-                bool& wasRemoved)
+                bool& wasRemoved,
+                size_t& removedIdx,
+                size_t& preRemoveSize)
             {
                 const EntryRange range(start, end);
-                for (auto it = tc.m_activeBuffers.begin(); it != tc.m_activeBuffers.end(); ++it) {
-                    if (it->range.IsEqual(range)) {
-                        const bool retired = it->buffer->RetireBuffer(giveAwayRecords);
+                auto& bufs     = tc.m_activeBuffers;
+                const size_t n = bufs.size();
+                for (size_t i = 0; i < n; ++i) {
+                    if (bufs[i].range.IsEqual(range)) {
+                        BufferInterface* const buf = bufs[i].buffer;
+                        #if ENABLE_FAST_READ_SKIP
+                            FastReadSkip::SyncAndDisarmBuffer(buf);
+                        #endif
+                        const bool retired = buf->RetireBuffer(giveAwayRecords);
                         if (!conditionalErase || retired) {
-                            *it = tc.m_activeBuffers.back();
-                            tc.m_activeBuffers.pop_back();
-                            wasRemoved = true;
+                            preRemoveSize = n;
+                            removedIdx    = i;
+                            bufs[i]       = bufs[n - 1];
+                            bufs.pop_back();
+                            wasRemoved    = true;
                         }
                         return true;
                     }
@@ -242,6 +306,9 @@ namespace PintoolControl {
                 const HalfOpenRange range(start, end);
                 const ActiveBuffers::const_iterator it = tc.m_activeBuffers.find(range);
                 if (it != tc.m_activeBuffers.cend() && it->first.IsEqual(range)) {
+                    #if ENABLE_FAST_READ_SKIP
+                        FastReadSkip::SyncAndDisarmBuffer(it->second);
+                    #endif
                     const bool retired = it->second->RetireBuffer(giveAwayRecords);
                     if (!conditionalErase || retired) {
                         tc.m_activeBuffers.erase(it);
@@ -284,6 +351,9 @@ namespace PintoolControl {
         {
             const HalfOpenRange range(start, end);
             if (tc.m_activeBuffer != nullptr && tc.m_activeBuffer->IsEqual(range)) {
+                #if ENABLE_FAST_READ_SKIP
+                    FastReadSkip::SyncAndDisarmBuffer(tc.m_activeBuffer);
+                #endif
                 const bool retired = tc.m_activeBuffer->RetireBuffer(giveAwayRecords);
                 if (!conditionalErase || retired) {
                     tc.m_activeBuffer = nullptr;
@@ -304,12 +374,11 @@ namespace PintoolControl {
         const size_t dataSizeInBytes,
         const bool isPrecise)
     {
-        #if ENABLE_FAST_READ_SKIP
-            FastReadSkip::SyncAndDisarmAll();
-        #endif
-
         ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
-        bool boundsChanged = false;
+        bool boundsChanged        = false;
+        #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP
+            size_t prevActiveCount = 0;
+        #endif
 
         IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
 
@@ -339,6 +408,9 @@ namespace PintoolControl {
                 PintoolControl::g_generalBuffers.Insert(generalBufferKey, std::unique_ptr<BufferInterface>(approxBuffer));
             }
 
+            #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP
+                prevActiveCount = mainThread.m_activeBuffers.size();
+            #endif
             InsertActive(mainThread, start_address, end_address, approxBuffer, mainHint);
             boundsChanged = true;
         }
@@ -354,7 +426,7 @@ namespace PintoolControl {
                 ActiveInsertPos localHint;
 
                 if (FindOverlappingActive(localThread, start_address, end_address, localHint) == nullptr) {
-                    approxBuffer->ReactivateBuffer(g_currentPeriod); // reactivates to signal that one more thread is using it
+                    approxBuffer->ReactivateBuffer(g_currentPeriod);
                     InsertActive(localThread, start_address, end_address, approxBuffer, localHint);
                     boundsChanged = true;
                 } else {
@@ -364,7 +436,15 @@ namespace PintoolControl {
         #endif
 
         if (boundsChanged) {
-            TargetInstrumentation::UpdateTargetBounds(mainThread);
+            #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP && !PIN_LOCKED
+                if (__builtin_expect(prevActiveCount < TARGET_RANGE_SLOTS, 1)) {
+                    TargetInstrumentation::AddTargetBoundSlot(prevActiveCount, approxBuffer->initial(), approxBuffer->final());
+                } else {
+                    TargetInstrumentation::UpdateTargetBounds(mainThread);
+                }
+            #else
+                TargetInstrumentation::UpdateTargetBounds(mainThread);
+            #endif
         }
 
         #if ENABLE_READ_THEN_STATS
@@ -389,7 +469,15 @@ namespace PintoolControl {
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
 
         #if ENABLE_FAST_READ_SKIP
-            ReArmActiveBuffers(g_mainThreadControl);
+            if (boundsChanged) {
+                if (isPrecise) {
+                    const ADDRINT b = approxBuffer->initial();
+                    const ADDRINT e = approxBuffer->final();
+                    FastReadSkip::ArmSlot(approxBuffer, b, e - b, 1ULL << 30, 0, true);
+                } else {
+                    approxBuffer->TryArmFastReadSkip(mainThread.isThreadInjectionEnabled());
+                }
+            }
         #endif
     }
 
@@ -399,25 +487,35 @@ namespace PintoolControl {
         const ADDRINT end_address,
         const bool giveAwayRecords)
     {
-        #if ENABLE_FAST_READ_SKIP
-            FastReadSkip::SyncAndDisarmAll();
-        #endif
-
         ThreadControl& mainThread = PintoolControl::g_mainThreadControl;
-        bool boundsChanged = false;
+        bool boundsChanged        = false;
+        #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP
+            size_t removedIdx     = 0;
+            size_t preRemoveSize  = 0;
+        #endif
 
         IF_PIN_LOCKED(PIN_GetLock(&g_pinLock, -1);)
 
         #if PIN_LOCKED
             {
                 ThreadControl& localThread = *(static_cast<ThreadControl*>(PIN_GetThreadData(g_tlsKey, threadId)));
-                if (!RetireAndEraseActive(localThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/false, boundsChanged)) {
+                #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP
+                    size_t localIdx = 0, localPre = 0;
+                    if (!RetireAndEraseActive(localThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/false, boundsChanged, localIdx, localPre)) {
+                #else
+                    if (!RetireAndEraseActive(localThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/false, boundsChanged)) {
+                #endif
                     std::cout << "ApproxSS Warning: approximate buffer not found for removal in thread " << threadId << ". Ignoring request." << std::endl;
                 }
             }
         #endif
 
-        const bool foundMain = RetireAndEraseActive(mainThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/true, boundsChanged);
+        #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP
+            const bool foundMain = RetireAndEraseActive(mainThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/true, boundsChanged, removedIdx, preRemoveSize);
+        #else
+            const bool foundMain = RetireAndEraseActive(mainThread, start_address, end_address, giveAwayRecords, /*conditionalErase=*/true, boundsChanged);
+        #endif
+
         #if !PIN_LOCKED
             if (!foundMain) {
                 std::cout << "ApproxSS Warning: approximate buffer [" << (size_t)start_address << "; " << (size_t)end_address << "] not found for removal. Ignoring request." << std::endl;
@@ -427,13 +525,27 @@ namespace PintoolControl {
         #endif
 
         if (boundsChanged) {
-            TargetInstrumentation::UpdateTargetBounds(mainThread);
+            #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP && !PIN_LOCKED
+                if (__builtin_expect(preRemoveSize <= TARGET_RANGE_SLOTS, 1)) {
+                    TargetInstrumentation::RemoveTargetBoundSlot(removedIdx, preRemoveSize);
+                } else {
+                    TargetInstrumentation::UpdateTargetBounds(mainThread);
+                }
+            #else
+                TargetInstrumentation::UpdateTargetBounds(mainThread);
+            #endif
         }
 
         IF_PIN_LOCKED(PIN_ReleaseLock(&g_pinLock);)
 
         #if ENABLE_FAST_READ_SKIP
-            ReArmActiveBuffers(g_mainThreadControl); //TODO: retest improvements later 
+            #if MULTIPLE_ACTIVE_BUFFERS && VECTOR_LOOKUP && !PIN_LOCKED
+                if (__builtin_expect(preRemoveSize > FastReadSkip::kFastReadSlots, 0)) {
+                    ReArmActiveBuffers(g_mainThreadControl);
+                }
+            #else
+                ReArmActiveBuffers(g_mainThreadControl);
+            #endif
         #endif
     }
 

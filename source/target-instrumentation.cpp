@@ -111,7 +111,7 @@ namespace TargetInstrumentation {
 	static const char   kMarkerNamespace[]  = "ApproxSS::";
 	static const size_t kMarkerNamespaceLen = sizeof(kMarkerNamespace) - 1;
 
-	VOID Routine(const RTN rtn, VOID* v) {
+VOID Routine(const RTN rtn, VOID* v) {
 		std::string rawName = RTN_Name(rtn);
 
 		// Fast-reject: both Itanium (_ZN8ApproxSS...) and MSVC (...ApproxSS@@...)
@@ -141,28 +141,67 @@ namespace TargetInstrumentation {
 		}
 
 		#if !PIN_LOCKED
-            MarkerVersionEffect versionEffect = MarkerVersionEffect::None;
-            if (!isPlt) {
-                const std::string funcNameTmp = undecorated.substr(kMarkerNamespaceLen);
-                if (funcNameTmp == "add_approx") {
-                    versionEffect = MarkerVersionEffect::ForceActive;
-                } else if (funcNameTmp == "remove_approx" ||
-                        funcNameTmp == "end_level"     ||
-                        funcNameTmp == "start_level"   ||
-                        funcNameTmp == "next_period") {
-                    versionEffect = MarkerVersionEffect::CheckInactive;
-                }
-            }
-            RecordMarkerRange(rtn, versionEffect);
-        #else
-            RecordMarkerRange(rtn);
-        #endif
+			MarkerVersionEffect versionEffect = MarkerVersionEffect::None;
+			if (!isPlt) {
+				const std::string funcNameTmp = undecorated.substr(kMarkerNamespaceLen);
+				if (funcNameTmp == "add_approx") {
+					versionEffect = MarkerVersionEffect::ForceActive;
+				} else if (funcNameTmp == "remove_approx" ||
+				           funcNameTmp == "end_level"     ||
+				           funcNameTmp == "start_level"   ||
+				           funcNameTmp == "next_period") {
+					versionEffect = MarkerVersionEffect::CheckInactive;
+				}
+			}
+			RecordMarkerRange(rtn, versionEffect);
+		#else
+			RecordMarkerRange(rtn);
+		#endif
 
 		if (isPlt) {
 			return;
 		}
 
 		const std::string funcName = undecorated.substr(kMarkerNamespaceLen);
+
+		#if !PIN_LOCKED
+			const bool layersDisabled =
+				g_disableOverallMemCount
+				#if BUFFERS_LAYERED_COUNTER
+					&& g_disableTargetMemCount
+				#endif
+				;
+
+			if (layersDisabled && (funcName == "start_level" || funcName == "end_level")) {
+				RTN_Open(rtn);
+				const INS head = RTN_InsHead(rtn);
+				if (INS_Valid(head)) {
+					if (funcName == "start_level") {
+						#if ENABLE_FAST_READ_SKIP
+							INS_InsertIfCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::StartLevelFastIf,
+							                 IARG_FAST_ANALYSIS_CALL, IARG_END);
+							INS_InsertThenCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::StartLevelFastThen,
+							                   IARG_FAST_ANALYSIS_CALL, IARG_END);
+						#else
+							INS_InsertCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::StartLevelFastIf,
+							               IARG_FAST_ANALYSIS_CALL, IARG_END);
+						#endif
+					} else {
+						#if ENABLE_FAST_READ_SKIP
+							INS_InsertIfCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::EndLevelFastIf,
+							                 IARG_FAST_ANALYSIS_CALL, IARG_END);
+							INS_InsertThenCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::EndLevelFastThen,
+							                   IARG_FAST_ANALYSIS_CALL, IARG_END);
+						#else
+							INS_InsertCall(head, IPOINT_BEFORE, (AFUNPTR)PintoolControl::EndLevelFastIf,
+							               IARG_FAST_ANALYSIS_CALL, IARG_END);
+						#endif
+					}
+				}
+				RTN_Close(rtn);
+				return;
+			}
+		#endif
 
 		for (const MarkerHook& hook : kMarkerHooks) {
 			if (funcName != hook.name) {

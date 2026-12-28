@@ -223,15 +223,23 @@ namespace PintoolOutput {
 	}
 
 	VOID Fini(const INT32 code, VOID* v) {
-		if (!TargetInstrumentation::g_disableOverallMemCount) {
+		const bool trackOverall = !TargetInstrumentation::g_disableOverallMemCount;
+        if (trackOverall) {
             g_layerTrie.FlushOverall(g_accessCounter);
         }
         #if BUFFERS_LAYERED_COUNTER
-            if (!TargetInstrumentation::g_disableTargetMemCount) {
+            const bool trackTarget = !TargetInstrumentation::g_disableTargetMemCount;
+            if (trackTarget) {
                 g_layerTrie.FlushBuffers(g_buffersAccessCounter);
             }
+            if (trackOverall || trackTarget) {
+                g_layerTrie.EndLevel();
+            }
+        #else
+            if (trackOverall) {
+                g_layerTrie.EndLevel();
+            }
         #endif
-        g_layerTrie.EndLevel();
 
 		std::cout << "\nFinal Level: " << PintoolControl::g_mainThreadControl.m_level << std::endl; //" - "; //TODO: do this per thread later!!!
 		std::cout << std::endl;
