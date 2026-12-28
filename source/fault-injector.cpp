@@ -753,6 +753,61 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 	}
 #endif
 
+IF_LSBDROPPED_ELSE(bool, void) CustomInjector::InjectFault(//TODO: REMOVE!
+	uint8_t* const __restrict__ data,
+	const ErrorType ber,
+	ApproximateBuffer* const toBackup
+	IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+{
+	const size_t cat = this->ResolveCategoryFromBer(ber);
+	if (__builtin_expect(cat < ErrorCategory::Size, 1)) {
+		return this->InjectFault(cat, data, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+	}
+	++g_injectionCalls;
+	#if LSB_DROPPING
+		if (this->HasLSBDropping()) {
+			if (toBackup) {
+				toBackup->BackupReadData(data, true);
+			}
+			data[0] &= this->m_lsbDropMask;
+			return true;
+		}
+		return false;
+	#endif
+}
+
+void CustomInjector::InjectFaultBatch( //TODO: REMOVE!
+	uint8_t* const __restrict__ data,
+	const size_t numElements,
+	const size_t dataSize,
+	const ErrorType ber,
+	ApproximateBuffer* const toBackup
+	IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+{
+	if (__builtin_expect(numElements == 0, 0)) {
+		return;
+	}
+	const size_t cat = this->ResolveCategoryFromBer(ber);
+	if (__builtin_expect(cat < ErrorCategory::Size, 1)) {
+		this->InjectFaultBatch(cat, data, numElements, dataSize, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		return;
+	}
+	#if LSB_DROPPING
+		if (this->HasLSBDropping()) {
+			for (size_t i = 0; i < numElements; ++i) {
+				++g_injectionCalls;
+				uint8_t* const elem = data + i * dataSize;
+				if (toBackup) {
+					toBackup->BackupReadData(elem, true);
+				}
+				elem[0] &= this->m_lsbDropMask;
+			}
+			return;
+		}
+	#endif
+	g_injectionCalls += numElements;
+}
+
 
 GranularFaultInjector::GranularFaultInjector(const InjectionConfigurationReference& injectorCfg) : FaultInjector(injectorCfg) {
 	this->m_instanceDistribution = std::uniform_int_distribution<size_t>(0, this->GetBitDepth() - 1);

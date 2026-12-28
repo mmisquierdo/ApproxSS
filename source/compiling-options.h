@@ -56,6 +56,10 @@ constexpr size_t BYTE_SIZE = 8;
 #endif
 static_assert(TARGET_RANGE_SLOTS >= 1, "TARGET_RANGE_SLOTS must be at least 1");
 
+constexpr size_t kStackCap = 8;
+constexpr uint64_t kPreciseRefillWatermark = 64;
+constexpr uint64_t kMaxArmBytes = 1ULL << 30;
+
 #ifndef VECTOR_LOOKUP
 	#define VECTOR_LOOKUP true
 #endif
@@ -71,7 +75,7 @@ static_assert(TARGET_RANGE_SLOTS >= 1, "TARGET_RANGE_SLOTS must be at least 1");
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #ifndef LSB_DROPPING //NOTE: BITS DROPPED ON WRITES ARE IRREVERSIBLE, EVEN AFTER REMOVAL, AS OTHER WRITE ERRORS
-	#define LSB_DROPPING (DEFAULT_FAULT_INJECTOR && true)
+	#define LSB_DROPPING ((DEFAULT_FAULT_INJECTOR || CUSTOM_FAULT_INJECTOR) && true)
 #endif
 
 #if LSB_DROPPING

@@ -423,60 +423,19 @@ class CustomInjector : public FaultInjector {
 		//------------------------------------------------------------------
 		// Drop-in compatibility wrappers for existing ber-parameter callers
 		//------------------------------------------------------------------
-		[[gnu::always_inline]] inline IF_LSBDROPPED_ELSE(bool, void) InjectFault(//TODO: REMOVE!
+		IF_LSBDROPPED_ELSE(bool, void) InjectFault(//TODO: REMOVE!
 			uint8_t* const __restrict__ data,
 			const ErrorType ber,
 			ApproximateBuffer* const toBackup
-			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
-		{
-			const size_t cat = this->ResolveCategoryFromBer(ber);
-			if (__builtin_expect(cat < ErrorCategory::Size, 1)) {
-				return this->InjectFault(cat, data, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
-			}
-			++g_injectionCalls;
-			#if LSB_DROPPING
-				if (this->HasLSBDropping()) {
-					if (toBackup) {
-						toBackup->BackupReadData(data, true);
-					}
-					data[0] &= this->m_lsbDropMask;
-					return true;
-				}
-				return false;
-			#endif
-		}
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
 
-		[[gnu::always_inline]] inline void InjectFaultBatch( //TODO: REMOVE!
+		void InjectFaultBatch( //TODO: REMOVE!
 			uint8_t* const __restrict__ data,
 			const size_t numElements,
 			const size_t dataSize,
 			const ErrorType ber,
 			ApproximateBuffer* const toBackup
-			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
-		{
-			if (__builtin_expect(numElements == 0, 0)) {
-				return;
-			}
-			const size_t cat = this->ResolveCategoryFromBer(ber);
-			if (__builtin_expect(cat < ErrorCategory::Size, 1)) {
-				this->InjectFaultBatch(cat, data, numElements, dataSize, toBackup IF_COMMA_LOGGING_FAULTS(injectedByBit));
-				return;
-			}
-			#if LSB_DROPPING
-				if (this->HasLSBDropping()) {
-					for (size_t i = 0; i < numElements; ++i) {
-						++g_injectionCalls;
-						uint8_t* const elem = data + i * dataSize;
-						if (toBackup) {
-							toBackup->BackupReadData(elem, true);
-						}
-						elem[0] &= this->m_lsbDropMask;
-					}
-					return;
-				}
-			#endif
-			g_injectionCalls += numElements;
-		}
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
 
 		#if ENABLE_FAST_READ_SKIP
 			[[gnu::noinline, gnu::cold]] uint64_t InitFastReadSkipSlow() noexcept;

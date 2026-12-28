@@ -256,7 +256,7 @@ namespace TargetInstrumentation {
                 return;
             }
 
-            constexpr size_t kStackCap = 64;
+            //constexpr size_t kStackCap = 8; in compiling-option.h
             detail::AddrRange stackRanges[kStackCap];
             std::unique_ptr<detail::AddrRange[]> heapRanges;
             detail::AddrRange* ranges = nullptr;
@@ -332,7 +332,7 @@ namespace TargetInstrumentation {
     namespace FastReadSkip {
 
         static constexpr size_t   kFastReadSlots          = TARGET_RANGE_SLOTS;
-        static constexpr uint64_t kPreciseRefillWatermark = 64;
+        //static constexpr uint64_t kPreciseRefillWatermark = 64; //in compiling-option.h
 
         struct HotSlot {
             ADDRINT  base   = 0;
@@ -445,7 +445,7 @@ namespace TargetInstrumentation {
                 return; // Keep <8>/<16>/<32>/<64> safe from elements wider than 8 bytes
             }
 
-            constexpr uint64_t kMaxArmBytes = 1ULL << 30;
+            //constexpr uint64_t kMaxArmBytes = 1ULL << 30; //in compiling-options.h
             const uint64_t maxElems         = kMaxArmBytes >> dataSizeShift;
             const uint64_t clampedElems     = (elementsAvailable > maxElems) ? maxElems : elementsAvailable;
             const uint64_t budgetBytes      = clampedElems << dataSizeShift;
