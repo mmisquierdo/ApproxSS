@@ -9,10 +9,6 @@ namespace BorrowedMemory {
 	//if LONG_TERM_BUFFER
 		InjectionRecordPool g_injectionRecords;
 		ReadBackupsPool g_readBackups;
-
-		#if LOG_FAULTS
-			WriteSupportRecordPool g_writeSupportRecordPool;
-		#endif
 	//#endif
 }
 
@@ -29,9 +25,6 @@ ApproximateBufferArrayRecord::ApproximateBufferArrayRecord(
 {
 	this->m_recordsBucket     = BorrowedMemory::InjectionRecordPool::BucketFor(this->m_numElements, this->m_recordsRoundedCap);
 	this->m_readBackupsBucket = BorrowedMemory::ReadBackupsPool::BucketFor(this->m_numElements * this->m_minimumReadBackupSize, this->m_readBackupsRoundedCap);
-	#if LOG_FAULTS
-		this->m_writeSupportBucket = BorrowedMemory::WriteSupportRecordPool::BucketFor(this->m_numElements, this->m_writeSupportRoundedCap);
-	#endif
 
 	this->m_lowestInjectedElement  = this->m_numElements;
 	this->m_highestInjectedElement = 0;
@@ -79,9 +72,6 @@ void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAway
 		}
 		this->m_records.reset();
 		this->m_readBackups.reset();
-		#if LOG_FAULTS
-			this->m_writeSupportRecords.reset();
-		#endif
 	}
 }
 
@@ -324,13 +314,6 @@ void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {
 	}
 #endif
 
-//MUST LOCK
-void ApproximateBufferArrayRecord::RecordFaultyWriteSupport(const size_t elementIndex) {
-	#if LOG_FAULTS
-		this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit	= this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write);
-	#endif
-}
-
 uint8_t* ApproximateBufferArrayRecord::GetBackupAddressFromIndex(const size_t index) const {
 	return &(this->m_readBackups[index * this->m_minimumReadBackupSize]);
 }
@@ -346,7 +329,7 @@ void ApproximateBufferArrayRecord::ApplyWriteFault(const size_t elementIndex, co
 	this->m_faultInjector.InjectFault<ErrorCategory::Write>(
 		reinterpret_cast<uint8_t*>(accessedAddress),
 		nullptr
-		IF_COMMA_LOGGING_FAULTS(this->m_writeSupportRecords[elementIndex].writeErrorsCountByBit));
+		IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write)));
 }
 
 //MUST LOCK
@@ -376,12 +359,6 @@ void ApproximateBufferArrayRecord::ProcessWrittenMemoryElement(InjectionRecord* 
 	// DO THIS OUTSIDE THE LOOP
 	//this->m_lowestInjectedElement = std::min(this->m_lowestInjectedElement, elementIndex);
 	//this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex+1);
-
-	#if LOG_FAULTS
-		if (shouldInject) {
-			this->RecordFaultyWriteSupport(elementIndex);
-		}
-	#endif
 }
 
 //MUST LOCK

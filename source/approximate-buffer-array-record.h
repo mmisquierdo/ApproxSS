@@ -34,15 +34,6 @@ class InjectionRecord {
 	}
 };
 
-#if LOG_FAULTS
-	class WriteSupportRecord {
-		public:
-			#if LOG_FAULTS
-				uint64_t* writeErrorsCountByBit;
-			#endif
-	};
-#endif
-
 namespace BorrowedMemory {
     template <typename T, bool ZeroInit>
     class SlabPool {
@@ -109,11 +100,6 @@ namespace BorrowedMemory {
 
     extern InjectionRecordPool g_injectionRecords;
     extern ReadBackupsPool g_readBackups;
-
-    #if LOG_FAULTS
-        using WriteSupportRecordPool = SlabPool<WriteSupportRecord, false>;
-        extern WriteSupportRecordPool g_writeSupportRecordPool;
-    #endif
 }
 
 class ApproximateBufferArrayRecord final : public ApproximateBuffer {
@@ -125,12 +111,6 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 		size_t m_recordsRoundedCap = 0;
 		size_t m_readBackupsBucket     = 0;
 		size_t m_readBackupsRoundedCap = 0;
-
-		#if LOG_FAULTS
-			std::unique_ptr<WriteSupportRecord[]> m_writeSupportRecords;
-			size_t m_writeSupportBucket     = 0;
-			size_t m_writeSupportRoundedCap = 0;
-		#endif
 
 		// Bounded O(1) LRU retention cache for retired buffers' clean slabs.
 		// Protected by g_pinLock when PIN_LOCKED is enabled.
@@ -146,17 +126,11 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 		inline void AcquireSlabsFromPool() {
 			this->m_records     = BorrowedMemory::g_injectionRecords.AcquireFromBucket(this->m_recordsBucket, this->m_recordsRoundedCap);
 			this->m_readBackups = BorrowedMemory::g_readBackups.AcquireFromBucket(this->m_readBackupsBucket, this->m_readBackupsRoundedCap);
-			#if LOG_FAULTS
-				this->m_writeSupportRecords = BorrowedMemory::g_writeSupportRecordPool.AcquireFromBucket(this->m_writeSupportBucket, this->m_writeSupportRoundedCap);
-			#endif
 		}
 
 		inline void ReleaseSlabsToPool() {
 			BorrowedMemory::g_injectionRecords.ReleaseToBucket(std::move(this->m_records), this->m_recordsBucket);
 			BorrowedMemory::g_readBackups.ReleaseToBucket(std::move(this->m_readBackups), this->m_readBackupsBucket);
-			#if LOG_FAULTS
-				BorrowedMemory::g_writeSupportRecordPool.ReleaseToBucket(std::move(this->m_writeSupportRecords), this->m_writeSupportBucket);
-			#endif
 		}
 
 		inline void UnlinkFromRetentionCache() noexcept {
@@ -218,10 +192,6 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 
 		void ApplyWriteFault(const size_t elementIndex, const ADDRINT accessedAddress);
 		void ReverseFaultyRead(const size_t elementIndex, const ADDRINT accessedAddress);
-
-		void RecordFaultyWriteSupport(const size_t elementIndex);
-
-		auto GetWriteBer(const size_t elementIndex);
 
 		void ProcessWrittenMemoryElement(InjectionRecord* const records, const size_t elementIndex, const uint8_t newStatus, const bool shouldInject);
 		uint8_t ProcessReadMemoryElement(InjectionRecord* const records, const size_t elementIndex, const ADDRINT accessedAddress IF_COMMA_LSBDROPPED(const bool reverseLSBDrop = true));
