@@ -1,6 +1,7 @@
 #include "simd-buffer-kernels.h"
 #include "approximate-buffer-array-record.h"
 
+#include <array>
 #include <cstring>
 
 #if defined(__AVX2__)
@@ -9,6 +10,12 @@
 	#include <tmmintrin.h>
 #elif defined(__SSE2__)
 	#include <emmintrin.h>
+#endif
+
+#if defined(__GNUC__) && !defined(__clang__)
+	#define APPROXSS_NO_LOOP_DIST [[gnu::optimize("no-tree-loop-distribute-patterns")]]
+#else
+	#define APPROXSS_NO_LOOP_DIST
 #endif
 
 namespace SimdBufferKernels {
@@ -28,16 +35,36 @@ namespace SimdBufferKernels {
     }
 
     #if LSB_DROPPING
-    constexpr uint64_t MakeLSBMask64(const size_t dataSize, const uint8_t lsbMask) noexcept {
-        switch (dataSize) {
-            case 1:  return 0x0101010101010101ULL * static_cast<uint64_t>(lsbMask);
-            case 2:  return 0x0001000100010001ULL * (0xFF00ULL | lsbMask);
-            case 4:  return 0x0000000100000001ULL * (0xFFFFFF00ULL | lsbMask);
-            case 8:  return 0xFFFFFFFFFFFFFF00ULL | lsbMask;
-            default: return ~uint64_t{0};
+    #if defined(__SSE2__)
+    template <size_t DataSize>
+    [[gnu::always_inline]] inline __m128i MakeLSBMask128(const uint8_t lsbMask) noexcept {
+        if constexpr (DataSize == 1) {
+            return _mm_set1_epi8(static_cast<char>(lsbMask));
+        } else if constexpr (DataSize == 2) {
+            return _mm_set1_epi16(static_cast<short>(0xFF00u | lsbMask));
+        } else if constexpr (DataSize == 4) {
+            return _mm_set1_epi32(static_cast<int>(0xFFFFFF00u | lsbMask));
+        } else {
+            return _mm_set1_epi64x(static_cast<long long>(0xFFFFFFFFFFFFFF00ULL | lsbMask));
         }
     }
     #endif
+
+    #if defined(__AVX2__)
+    template <size_t DataSize>
+    [[gnu::always_inline]] inline __m256i MakeLSBMask256(const uint8_t lsbMask) noexcept {
+        if constexpr (DataSize == 1) {
+            return _mm256_set1_epi8(static_cast<char>(lsbMask));
+        } else if constexpr (DataSize == 2) {
+            return _mm256_set1_epi16(static_cast<short>(0xFF00u | lsbMask));
+        } else if constexpr (DataSize == 4) {
+            return _mm256_set1_epi32(static_cast<int>(0xFFFFFF00u | lsbMask));
+        } else {
+            return _mm256_set1_epi64x(static_cast<long long>(0xFFFFFFFFFFFFFF00ULL | lsbMask));
+        }
+    }
+    #endif
+    #endif // LSB_DROPPING
 
     template <size_t K>
     [[gnu::always_inline]] inline void FillRecordBytes(uint8_t* const dst, const uint8_t val) noexcept {
@@ -116,26 +143,38 @@ namespace SimdBufferKernels {
         return mask;
     }
 
+    // -----------------------------------------------------------------------------
+    // Compile-time .rodata Shuffle & Keep Tables (zero stack usage)
+    // -----------------------------------------------------------------------------
+
     #if defined(__SSE2__)
     template <size_t DataSize, size_t MinBackup>
-    inline __m128i MakeKeepMask128() noexcept {
+    constexpr std::array<uint8_t, 16> MakeKeepMaskTable() noexcept {
         constexpr size_t kElems16 = 16 / DataSize;
-        alignas(16) uint8_t m[16];
+        std::array<uint8_t, 16> m{};
         for (size_t e = 0; e < kElems16; ++e) {
             for (size_t b = 0; b < DataSize; ++b) {
                 m[e * DataSize + b] = (b < MinBackup) ? 0x00u : 0xFFu;
             }
         }
-        return _mm_load_si128(reinterpret_cast<const __m128i*>(m));
+        return m;
+    }
+
+    template <size_t DataSize, size_t MinBackup>
+    alignas(16) constexpr std::array<uint8_t, 16> kKeepMaskTable = MakeKeepMaskTable<DataSize, MinBackup>();
+
+    template <size_t DataSize, size_t MinBackup>
+    [[gnu::always_inline]] inline __m128i LoadKeepMask128() noexcept {
+        return _mm_load_si128(reinterpret_cast<const __m128i*>(kKeepMaskTable<DataSize, MinBackup>.data()));
     }
     #endif
 
     #if defined(__SSSE3__)
     #if LSB_DROPPING
     template <size_t DataSize, size_t MinBackup>
-    inline __m128i MakePackShuffle128() noexcept {
+    constexpr std::array<uint8_t, 16> MakePackShuffleTable() noexcept {
         constexpr size_t kElems16 = 16 / DataSize;
-        alignas(16) uint8_t s[16];
+        std::array<uint8_t, 16> s{};
         for (size_t i = 0; i < 16; ++i) {
             s[i] = 0x80u;
         }
@@ -145,8 +184,24 @@ namespace SimdBufferKernels {
                 s[out++] = static_cast<uint8_t>(e * DataSize + b);
             }
         }
-        return _mm_load_si128(reinterpret_cast<const __m128i*>(s));
+        return s;
     }
+
+    template <size_t DataSize, size_t MinBackup>
+    alignas(16) constexpr std::array<uint8_t, 16> kPackShuffleTable = MakePackShuffleTable<DataSize, MinBackup>();
+
+    template <size_t DataSize, size_t MinBackup>
+    [[gnu::always_inline]] inline __m128i LoadPackShuffle128() noexcept {
+        return _mm_load_si128(reinterpret_cast<const __m128i*>(kPackShuffleTable<DataSize, MinBackup>.data()));
+    }
+
+    #if defined(__AVX2__)
+    template <size_t DataSize, size_t MinBackup>
+    [[gnu::always_inline]] inline __m256i LoadPackShuffle256() noexcept {
+        return _mm256_broadcastsi128_si256(
+            *reinterpret_cast<const __m128i*>(kPackShuffleTable<DataSize, MinBackup>.data()));
+    }
+    #endif
 
     template <size_t N>
     [[gnu::always_inline]] inline void StoreLowBytes128(uint8_t* const dst, const __m128i v) noexcept {
@@ -170,9 +225,9 @@ namespace SimdBufferKernels {
     #endif // LSB_DROPPING
 
     template <size_t DataSize, size_t MinBackup>
-    inline __m128i MakeUnpackShuffle128() noexcept {
+    constexpr std::array<uint8_t, 16> MakeUnpackShuffleTable() noexcept {
         constexpr size_t kElems16 = 16 / DataSize;
-        alignas(16) uint8_t s[16];
+        std::array<uint8_t, 16> s{};
         for (size_t e = 0; e < kElems16; ++e) {
             for (size_t b = 0; b < DataSize; ++b) {
                 s[e * DataSize + b] = (b < MinBackup)
@@ -180,8 +235,24 @@ namespace SimdBufferKernels {
                     : 0x80u;
             }
         }
-        return _mm_load_si128(reinterpret_cast<const __m128i*>(s));
+        return s;
     }
+
+    template <size_t DataSize, size_t MinBackup>
+    alignas(16) constexpr std::array<uint8_t, 16> kUnpackShuffleTable = MakeUnpackShuffleTable<DataSize, MinBackup>();
+
+    template <size_t DataSize, size_t MinBackup>
+    [[gnu::always_inline]] inline __m128i LoadUnpackShuffle128() noexcept {
+        return _mm_load_si128(reinterpret_cast<const __m128i*>(kUnpackShuffleTable<DataSize, MinBackup>.data()));
+    }
+
+    #if defined(__AVX2__)
+    template <size_t DataSize, size_t MinBackup>
+    [[gnu::always_inline]] inline __m256i LoadUnpackShuffle256() noexcept {
+        return _mm256_broadcastsi128_si256(
+            *reinterpret_cast<const __m128i*>(kUnpackShuffleTable<DataSize, MinBackup>.data()));
+    }
+    #endif
 
     template <size_t N>
     [[gnu::always_inline]] inline __m128i LoadLowBytes128(const uint8_t* const src) noexcept {
@@ -212,7 +283,7 @@ namespace SimdBufferKernels {
     #if LSB_DROPPING
 
     template <size_t DataSize>
-    void BackupAndMaskContiguous(
+    APPROXSS_NO_LOOP_DIST void BackupAndMaskContiguous(
         uint8_t* const __restrict__ data,
         uint8_t* const __restrict__ backups,
         uint8_t* const __restrict__ records,
@@ -224,12 +295,31 @@ namespace SimdBufferKernels {
         constexpr size_t kElems32 = 32 / DataSize;
         constexpr size_t kElems16 = 16 / DataSize;
 
-        const uint64_t mask64 = MakeLSBMask64(DataSize, lsbMask);
+        #if defined(__AVX2__)
+        if (__builtin_expect(numElements == kElems32, 1)) {
+            const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(backups), v);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(data), _mm256_and_si256(v, MakeLSBMask256<DataSize>(lsbMask)));
+            FillRecordBytes<kElems32>(records, ErrorStatus::LSBDrop);
+            return;
+        }
+        #endif
+
+        #if defined(__SSE2__)
+        if (__builtin_expect(numElements == kElems16, 1)) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(backups), v);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(data), _mm_and_si128(v, MakeLSBMask128<DataSize>(lsbMask)));
+            FillRecordBytes<kElems16>(records, ErrorStatus::LSBDrop);
+            return;
+        }
+        #endif
+
         size_t i = 0;
 
         #if defined(__AVX2__)
-        {
-            const __m256i mask256 = _mm256_set1_epi64x(static_cast<long long>(mask64));
+        if (numElements >= kElems32) {
+            const __m256i mask256 = MakeLSBMask256<DataSize>(lsbMask);
             for (; i + kElems32 <= numElements; i += kElems32) {
                 const size_t byteOff = i * DataSize;
                 const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + byteOff));
@@ -237,18 +327,24 @@ namespace SimdBufferKernels {
                 _mm256_storeu_si256(reinterpret_cast<__m256i*>(data + byteOff), _mm256_and_si256(v, mask256));
                 FillRecordBytes<kElems32>(records + i, ErrorStatus::LSBDrop);
             }
+            if (i == numElements) {
+                return;
+            }
         }
         #endif
 
         #if defined(__SSE2__)
-        {
-            const __m128i mask128 = _mm_set1_epi64x(static_cast<long long>(mask64));
+        if (i + kElems16 <= numElements) {
+            const __m128i mask128 = MakeLSBMask128<DataSize>(lsbMask);
             for (; i + kElems16 <= numElements; i += kElems16) {
                 const size_t byteOff = i * DataSize;
                 const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + byteOff));
                 _mm_storeu_si128(reinterpret_cast<__m128i*>(backups + byteOff), v);
                 _mm_storeu_si128(reinterpret_cast<__m128i*>(data + byteOff), _mm_and_si128(v, mask128));
                 FillRecordBytes<kElems16>(records + i, ErrorStatus::LSBDrop);
+            }
+            if (i == numElements) {
+                return;
             }
         }
         #endif
@@ -262,7 +358,7 @@ namespace SimdBufferKernels {
     }
 
     template <size_t DataSize, size_t MinBackup>
-    void BackupAndMaskStrided(
+    APPROXSS_NO_LOOP_DIST void BackupAndMaskStrided(
         uint8_t* const __restrict__ data,
         uint8_t* const __restrict__ backups,
         uint8_t* const __restrict__ records,
@@ -277,42 +373,76 @@ namespace SimdBufferKernels {
         constexpr size_t kPacked16 = kElems16 * MinBackup;
         constexpr size_t kElems32  = 2 * kElems16;
 
-        size_t i = 0;
-
         #if defined(__AVX2__)
         if constexpr (kPacked16 == 8 || kPacked16 == 4) {
-            const __m256i pack256 = _mm256_broadcastsi128_si256(MakePackShuffle128<DataSize, MinBackup>());
-            const __m256i mask256 = _mm256_set1_epi64x(static_cast<long long>(MakeLSBMask64(DataSize, lsbMask)));
-
-            for (; i + kElems32 <= numElements; i += kElems32) {
-                const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i * DataSize));
-                const __m256i p = _mm256_shuffle_epi8(v, pack256);
-
+            if (__builtin_expect(numElements == kElems32, 1)) {
+                const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data));
+                const __m256i p = _mm256_shuffle_epi8(v, LoadPackShuffle256<DataSize, MinBackup>());
                 if constexpr (kPacked16 == 8) {
-                    // (2,1), (4,2), (8,4): merge lane0[0..7] and lane1[0..7] into low 128 bits
                     const __m256i merged = _mm256_permute4x64_epi64(p, 0xD8);
-                    _mm_storeu_si128(
-                        reinterpret_cast<__m128i*>(backups + i * MinBackup),
-                        _mm256_castsi256_si128(merged));
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(backups), _mm256_castsi256_si128(merged));
                 } else {
-                    // (4,1), (8,2): merge lane0[0..3] and lane1[0..3] into low 64 bits
                     const __m128i lo = _mm256_castsi256_si128(p);
                     const __m128i hi = _mm256_extracti128_si256(p, 1);
-                    _mm_storel_epi64(
-                        reinterpret_cast<__m128i*>(backups + i * MinBackup),
-                        _mm_unpacklo_epi32(lo, hi));
+                    _mm_storel_epi64(reinterpret_cast<__m128i*>(backups), _mm_unpacklo_epi32(lo, hi));
                 }
-
-                _mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i * DataSize), _mm256_and_si256(v, mask256));
-                FillRecordBytes<kElems32>(records + i, ErrorStatus::LSBDrop);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(data), _mm256_and_si256(v, MakeLSBMask256<DataSize>(lsbMask)));
+                FillRecordBytes<kElems32>(records, ErrorStatus::LSBDrop);
+                return;
             }
         }
         #endif
 
         #if defined(__SSSE3__)
-        {
-            const __m128i pack128 = MakePackShuffle128<DataSize, MinBackup>();
-            const __m128i mask128 = _mm_set1_epi64x(static_cast<long long>(MakeLSBMask64(DataSize, lsbMask)));
+        if (__builtin_expect(numElements == kElems16, 1)) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data));
+            const __m128i p = _mm_shuffle_epi8(v, LoadPackShuffle128<DataSize, MinBackup>());
+            StoreLowBytes128<kPacked16>(backups, p);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(data), _mm_and_si128(v, MakeLSBMask128<DataSize>(lsbMask)));
+            FillRecordBytes<kElems16>(records, ErrorStatus::LSBDrop);
+            return;
+        }
+        #endif
+
+        size_t i = 0;
+
+        #if defined(__AVX2__)
+        if constexpr (kPacked16 == 8 || kPacked16 == 4) {
+            if (numElements >= kElems32) {
+                const __m256i pack256 = LoadPackShuffle256<DataSize, MinBackup>();
+                const __m256i mask256 = MakeLSBMask256<DataSize>(lsbMask);
+
+                for (; i + kElems32 <= numElements; i += kElems32) {
+                    const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i * DataSize));
+                    const __m256i p = _mm256_shuffle_epi8(v, pack256);
+
+                    if constexpr (kPacked16 == 8) {
+                        const __m256i merged = _mm256_permute4x64_epi64(p, 0xD8);
+                        _mm_storeu_si128(
+                            reinterpret_cast<__m128i*>(backups + i * MinBackup),
+                            _mm256_castsi256_si128(merged));
+                    } else {
+                        const __m128i lo = _mm256_castsi256_si128(p);
+                        const __m128i hi = _mm256_extracti128_si256(p, 1);
+                        _mm_storel_epi64(
+                            reinterpret_cast<__m128i*>(backups + i * MinBackup),
+                            _mm_unpacklo_epi32(lo, hi));
+                    }
+
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i * DataSize), _mm256_and_si256(v, mask256));
+                    FillRecordBytes<kElems32>(records + i, ErrorStatus::LSBDrop);
+                }
+                if (i == numElements) {
+                    return;
+                }
+            }
+        }
+        #endif
+
+        #if defined(__SSSE3__)
+        if (i + kElems16 <= numElements) {
+            const __m128i pack128 = LoadPackShuffle128<DataSize, MinBackup>();
+            const __m128i mask128 = MakeLSBMask128<DataSize>(lsbMask);
 
             for (; i + kElems16 <= numElements; i += kElems16) {
                 const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * DataSize));
@@ -321,17 +451,25 @@ namespace SimdBufferKernels {
                 _mm_storeu_si128(reinterpret_cast<__m128i*>(data + i * DataSize), _mm_and_si128(v, mask128));
                 FillRecordBytes<kElems16>(records + i, ErrorStatus::LSBDrop);
             }
+            if (i == numElements) {
+                return;
+            }
         }
         #elif defined(__SSE2__)
         if constexpr (DataSize == 2 && MinBackup == 1) {
-            const __m128i loByteMask = _mm_set1_epi16(0x00FF);
-            const __m128i mask128    = _mm_set1_epi16(static_cast<int16_t>(0xFF00u | lsbMask));
-            for (; i + 8 <= numElements; i += 8) {
-                const __m128i v      = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * 2));
-                const __m128i masked = _mm_and_si128(v, loByteMask);
-                _mm_storel_epi64(reinterpret_cast<__m128i*>(backups + i), _mm_packus_epi16(masked, masked));
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(data + i * 2), _mm_and_si128(v, mask128));
-                FillRecordBytes<8>(records + i, ErrorStatus::LSBDrop);
+            if (i + 8 <= numElements) {
+                const __m128i loByteMask = _mm_set1_epi16(0x00FF);
+                const __m128i mask128    = MakeLSBMask128<2>(lsbMask);
+                for (; i + 8 <= numElements; i += 8) {
+                    const __m128i v      = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * 2));
+                    const __m128i masked = _mm_and_si128(v, loByteMask);
+                    _mm_storel_epi64(reinterpret_cast<__m128i*>(backups + i), _mm_packus_epi16(masked, masked));
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(data + i * 2), _mm_and_si128(v, mask128));
+                    FillRecordBytes<8>(records + i, ErrorStatus::LSBDrop);
+                }
+                if (i == numElements) {
+                    return;
+                }
             }
         }
         #endif
@@ -370,7 +508,7 @@ namespace SimdBufferKernels {
     // -----------------------------------------------------------------------------
 
     template <size_t DataSize>
-    void RestoreSpansContiguous(
+    APPROXSS_NO_LOOP_DIST void RestoreSpansContiguous(
         const std::vector<DirtySpan>& spans,
         uint8_t* const baseAddr,
         const uint8_t* const __restrict__ backups,
@@ -445,7 +583,7 @@ namespace SimdBufferKernels {
     }
 
     template <size_t DataSize, size_t MinBackup>
-    void RestoreSpansStrided(
+    APPROXSS_NO_LOOP_DIST void RestoreSpansStrided(
         const std::vector<DirtySpan>& spans,
         uint8_t* const baseAddr,
         const uint8_t* const __restrict__ backups,
@@ -463,15 +601,15 @@ namespace SimdBufferKernels {
         constexpr uint32_t kAllZero32 = AllOnesMask<kElems32>();
 
         #if defined(__SSE2__)
-            [[maybe_unused]] const __m128i keep128 = MakeKeepMask128<DataSize, MinBackup>();
+            [[maybe_unused]] const __m128i keep128 = LoadKeepMask128<DataSize, MinBackup>();
             [[maybe_unused]] const __m128i zero128 = _mm_setzero_si128();
         #endif
         #if defined(__SSSE3__)
-            [[maybe_unused]] const __m128i unpack128 = MakeUnpackShuffle128<DataSize, MinBackup>();
+            [[maybe_unused]] const __m128i unpack128 = LoadUnpackShuffle128<DataSize, MinBackup>();
         #endif
         #if defined(__AVX2__)
             [[maybe_unused]] const __m256i keep256   = _mm256_broadcastsi128_si256(keep128);
-            [[maybe_unused]] const __m256i unpack256 = _mm256_broadcastsi128_si256(unpack128);
+            [[maybe_unused]] const __m256i unpack256 = LoadUnpackShuffle256<DataSize, MinBackup>();
         #endif
 
         auto restoreOne = [&](const size_t idx) noexcept {
@@ -497,16 +635,13 @@ namespace SimdBufferKernels {
                     if (__builtin_expect(zmask == 0, 1)) {
                         __m256i unpacked;
                         if constexpr (DataSize == 2 && MinBackup == 1) {
-                            // Direct 1-uop vpmovzxbw fast path for VVenC Pel (2,1)
                             const __m128i b16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(backups + i));
                             unpacked = _mm256_cvtepu8_epi16(b16);
                         } else if constexpr (kPacked16 == 8) {
-                            // (4,2), (8,4)
                             const __m128i b16  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(backups + i * MinBackup));
                             const __m256i b256 = _mm256_permute4x64_epi64(_mm256_castsi128_si256(b16), 0x50);
                             unpacked = _mm256_shuffle_epi8(b256, unpack256);
                         } else {
-                            // (4,1), (8,2)
                             const __m128i b8   = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(backups + i * MinBackup));
                             const __m256i b256 = _mm256_inserti128_si256(_mm256_castsi128_si256(b8), _mm_srli_si128(b8, 4), 1);
                             unpacked = _mm256_shuffle_epi8(b256, unpack256);
@@ -563,7 +698,7 @@ namespace SimdBufferKernels {
                 }
                 #else
                 else {
-                    break; // Pure SSE2 without SSSE3: finish non-(2,1) strided layouts in scalar tail
+                    break;
                 }
                 #endif
             }
@@ -662,6 +797,6 @@ namespace SimdBufferKernels {
 
             default:             return &RestoreSpansGeneric;
         }
-    }
+}
 
 } // namespace SimdBufferKernels
