@@ -3,7 +3,6 @@
 /* ==================================================================== */
 
 #include "approximate-buffer-array-record.h"
-
 #include "target-instrumentation.h"
 
 namespace BorrowedMemory {
@@ -22,6 +21,12 @@ ApproximateBufferArrayRecord::ApproximateBufferArrayRecord(const ADDRINT start_a
 						  	const InjectionConfigurationReference& injectorCfg) : 
 							ApproximateBuffer(start_address, end_address, id, creationPeriod, dataSizeInBytes, injectorCfg) {	
 	this->InitializeRecordsAndBackups(creationPeriod);
+	#if LSB_DROPPING
+		this->m_backupMaskKernel = SimdBufferKernels::SelectBackupMaskKernel(
+			this->m_dataSizeInBytes, this->m_minimumReadBackupSize);
+	#endif
+	this->m_restoreSpansKernel = SimdBufferKernels::SelectRestoreSpansKernel(
+		this->m_dataSizeInBytes, this->m_minimumReadBackupSize);
 }
 
 //WAS LOCKED (INDIRECTLY)
@@ -89,136 +94,14 @@ bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 				const ADDRINT baseAddr = this->initial();
 
 				if (__builtin_expect(!this->m_dirtyListOverflow && !this->m_hasDirtyWrites, 1)) {
-					const size_t minBackup = this->m_minimumReadBackupSize;
-					uint8_t* const backups = this->m_readBackups.get();
-					auto* const recBytes   = reinterpret_cast<uint8_t*>(records);
-
 					if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
-						if (__builtin_expect(dataSize == 2 && minBackup == 1, 1)) {
-							#if defined(__AVX2__)
-								const __m128i zero128   = _mm_setzero_si128();
-								const __m256i hiMask256 = _mm256_set1_epi16(static_cast<int16_t>(0xFF00u));
-							#endif
-							#if defined(__SSE2__)
-								const __m128i zero128s  = _mm_setzero_si128();
-								const __m128i hiMask128 = _mm_set1_epi16(static_cast<int16_t>(0xFF00u));
-							#endif
-
-							for (const DirtySpan& span : this->m_dirtySpans) {
-								size_t i         = span.start;
-								const size_t end = i + span.len;
-
-								if (span.len == 1) {
-									if (recBytes[i] != ErrorStatus::None) {
-										*reinterpret_cast<uint8_t*>(baseAddr + i * 2) = backups[i];
-										recBytes[i] = ErrorStatus::None;
-									}
-									continue;
-								}
-
-								#if defined(__AVX2__)
-									for (; i + 16 <= end; i += 16) {
-										const __m128i r16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(recBytes + i));
-										const int zmask   = _mm_movemask_epi8(_mm_cmpeq_epi8(r16, zero128));
-										if (__builtin_expect(zmask == 0, 1)) {
-											const __m128i b16  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(backups + i));
-											const __m256i cur  = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(baseAddr + i * 2));
-											const __m256i rest = _mm256_or_si256(_mm256_and_si256(cur, hiMask256), _mm256_cvtepu8_epi16(b16));
-											_mm256_storeu_si256(reinterpret_cast<__m256i*>(baseAddr + i * 2), rest);
-											_mm_storeu_si128(reinterpret_cast<__m128i*>(recBytes + i), zero128);
-										} else if (zmask != 0xFFFF) {
-											uint32_t nz = static_cast<uint32_t>(zmask) ^ 0xFFFFu;
-											while (nz != 0) {
-												const size_t idx = i + static_cast<unsigned>(__builtin_ctz(nz));
-												*reinterpret_cast<uint8_t*>(baseAddr + idx * 2) = backups[idx];
-												recBytes[idx] = ErrorStatus::None;
-												nz &= (nz - 1);
-											}
-										}
-									}
-								#endif
-								#if defined(__SSE2__)
-									for (; i + 8 <= end; i += 8) {
-										const __m128i r8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(recBytes + i));
-										const int zmask  = _mm_movemask_epi8(_mm_cmpeq_epi8(r8, zero128s)) & 0xFF;
-										if (__builtin_expect(zmask == 0, 1)) {
-											const __m128i b8   = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(backups + i));
-											const __m128i cur  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(baseAddr + i * 2));
-											const __m128i rest = _mm_or_si128(_mm_and_si128(cur, hiMask128), _mm_unpacklo_epi8(b8, zero128s));
-											_mm_storeu_si128(reinterpret_cast<__m128i*>(baseAddr + i * 2), rest);
-											uint64_t z8 = 0;
-											std::memcpy(recBytes + i, &z8, sizeof(z8));
-										} else if (zmask != 0xFF) {
-											uint32_t nz = static_cast<uint32_t>(zmask) ^ 0xFFu;
-											while (nz != 0) {
-												const size_t idx = i + static_cast<unsigned>(__builtin_ctz(nz));
-												*reinterpret_cast<uint8_t*>(baseAddr + idx * 2) = backups[idx];
-												recBytes[idx] = ErrorStatus::None;
-												nz &= (nz - 1);
-											}
-										}
-									}
-								#endif
-								for (; i < end; ++i) {
-									if (recBytes[i] != ErrorStatus::None) {
-										*reinterpret_cast<uint8_t*>(baseAddr + i * 2) = backups[i];
-										recBytes[i] = ErrorStatus::None;
-									}
-								}
-							}
-						} else if (dataSize == minBackup && (dataSize == 1 || dataSize == 2)) {
-							const size_t shift = (dataSize == 2) ? 1 : 0;
-							#if defined(__SSE2__)
-								const __m128i zero128 = _mm_setzero_si128();
-							#endif
-
-							for (const DirtySpan& span : this->m_dirtySpans) {
-								size_t i         = span.start;
-								const size_t end = i + span.len;
-
-								if (span.len == 1) {
-									if (recBytes[i] != ErrorStatus::None) {
-										HalfOpenRange::CopySmall(backups + (i << shift), dataSize, reinterpret_cast<uint8_t*>(baseAddr + (i << shift)));
-										recBytes[i] = ErrorStatus::None;
-									}
-									continue;
-								}
-
-								#if defined(__SSE2__)
-									for (; i + 16 <= end; i += 16) {
-										const __m128i r16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(recBytes + i));
-										const int zmask   = _mm_movemask_epi8(_mm_cmpeq_epi8(r16, zero128));
-										if (__builtin_expect(zmask == 0, 1)) {
-											std::memcpy(reinterpret_cast<uint8_t*>(baseAddr + (i << shift)), backups + (i << shift), 16u << shift);
-											_mm_storeu_si128(reinterpret_cast<__m128i*>(recBytes + i), zero128);
-										} else if (zmask != 0xFFFF) {
-											uint32_t nz = static_cast<uint32_t>(zmask) ^ 0xFFFFu;
-											while (nz != 0) {
-												const size_t idx = i + static_cast<unsigned>(__builtin_ctz(nz));
-												HalfOpenRange::CopySmall(backups + (idx << shift), dataSize, reinterpret_cast<uint8_t*>(baseAddr + (idx << shift)));
-												recBytes[idx] = ErrorStatus::None;
-												nz &= (nz - 1);
-											}
-										}
-									}
-								#endif
-								for (; i < end; ++i) {
-									if (recBytes[i] != ErrorStatus::None) {
-										HalfOpenRange::CopySmall(backups + (i << shift), dataSize, reinterpret_cast<uint8_t*>(baseAddr + (i << shift)));
-										recBytes[i] = ErrorStatus::None;
-									}
-								}
-							}
-						} else {
-							for (const DirtySpan& span : this->m_dirtySpans) {
-								const size_t end = static_cast<size_t>(span.start) + span.len;
-								for (size_t i = span.start; i < end; ++i) {
-									if (records[i].errorStatus != ErrorStatus::None) {
-										this->ProcessReadMemoryElement(records, i, baseAddr + i * dataSize IF_COMMA_LSBDROPPED(true));
-									}
-								}
-							}
-						}
+						this->m_restoreSpansKernel(
+							this->m_dirtySpans,
+							reinterpret_cast<uint8_t*>(baseAddr),
+							this->m_readBackups.get(),
+							reinterpret_cast<uint8_t*>(records),
+							dataSize,
+							this->m_minimumReadBackupSize);
 					} else {
 						for (const DirtySpan& span : this->m_dirtySpans) {
 							const size_t end = static_cast<size_t>(span.start) + span.len;
@@ -1021,110 +904,23 @@ void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPER
 		const size_t dataSize,
 		const uint8_t lsbMask) noexcept
 	{
-		static_assert(sizeof(InjectionRecord) == 1, "Bulk record memset assumes 1-byte InjectionRecord");
-
-		const size_t minBackup = this->m_minimumReadBackupSize;
-		uint8_t* const __restrict__ backups = this->GetBackupAddressFromIndex(firstElementIndex);
-		auto* const __restrict__ records    = reinterpret_cast<uint8_t*>(&this->m_records[firstElementIndex]);
+		static_assert(sizeof(InjectionRecord) == 1, "Bulk record writes assume 1-byte InjectionRecord");
 
 		this->m_lowestInjectedElement  = std::min(this->m_lowestInjectedElement, firstElementIndex);
 		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, firstElementIndex + numElements);
 		this->RecordDirtySpan(firstElementIndex, numElements);
 
-		if (__builtin_expect(dataSize == 2 && minBackup == 1, 1)) {
-			size_t i = 0;
-			#if defined(__AVX2__)
-				const __m128i loByteMask128 = _mm_set1_epi16(0x00FF);
-				const __m256i lsbMask256    = _mm256_set1_epi16(static_cast<int16_t>(0xFF00u | lsbMask));
-				const __m128i rec16         = _mm_set1_epi8(static_cast<char>(ErrorStatus::LSBDrop));
-				for (; i + 16 <= numElements; i += 16) {
-					const __m256i v     = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i * 2));
-					const __m128i lo128 = _mm256_castsi256_si128(v);
-					const __m128i hi128 = _mm256_extracti128_si256(v, 1);
-					const __m128i b16   = _mm_packus_epi16(
-						_mm_and_si128(lo128, loByteMask128),
-						_mm_and_si128(hi128, loByteMask128));
-					_mm_storeu_si128(reinterpret_cast<__m128i*>(backups + i), b16);
-					_mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i * 2), _mm256_and_si256(v, lsbMask256));
-					_mm_storeu_si128(reinterpret_cast<__m128i*>(records + i), rec16);
-				}
-			#endif
-			#if defined(__SSE2__)
-				const __m128i loByteMask128s = _mm_set1_epi16(0x00FF);
-				const __m128i lsbMask128     = _mm_set1_epi16(static_cast<int16_t>(0xFF00u | lsbMask));
-				constexpr uint64_t rec8      = static_cast<uint64_t>(ErrorStatus::LSBDrop) * 0x0101010101010101ULL;
-				for (; i + 8 <= numElements; i += 8) {
-					const __m128i v      = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * 2));
-					const __m128i masked = _mm_and_si128(v, loByteMask128s);
-					const __m128i b8     = _mm_packus_epi16(masked, masked);
-					_mm_storel_epi64(reinterpret_cast<__m128i*>(backups + i), b8);
-					_mm_storeu_si128(reinterpret_cast<__m128i*>(data + i * 2), _mm_and_si128(v, lsbMask128));
-					std::memcpy(records + i, &rec8, sizeof(rec8));
-				}
-			#endif
-			for (; i < numElements; ++i) {
-				backups[i]   = data[i * 2];
-				data[i * 2] &= lsbMask;
-				records[i]   = ErrorStatus::LSBDrop;
-			}
-			return;
-		}
+		const uint64_t packedSizes =
+			(static_cast<uint64_t>(dataSize) << 32) |
+			static_cast<uint64_t>(this->m_minimumReadBackupSize);
 
-		if (dataSize == 1 && minBackup == 1) {
-			std::memcpy(backups, data, numElements);
-			std::memset(records, ErrorStatus::LSBDrop, numElements);
-			size_t i = 0;
-			#if defined(__AVX2__)
-				const __m256i m256 = _mm256_set1_epi8(static_cast<char>(lsbMask));
-				for (; i + 32 <= numElements; i += 32) {
-					const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
-					_mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i), _mm256_and_si256(v, m256));
-				}
-			#endif
-			#if defined(__SSE2__)
-				const __m128i m128 = _mm_set1_epi8(static_cast<char>(lsbMask));
-				for (; i + 16 <= numElements; i += 16) {
-					const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
-					_mm_storeu_si128(reinterpret_cast<__m128i*>(data + i), _mm_and_si128(v, m128));
-				}
-			#endif
-			for (; i < numElements; ++i) {
-				data[i] &= lsbMask;
-			}
-			return;
-		}
-
-		if (dataSize == 2 && minBackup == 2) {
-			std::memcpy(backups, data, numElements * 2);
-			std::memset(records, ErrorStatus::LSBDrop, numElements);
-			size_t i = 0;
-			#if defined(__AVX2__)
-				const __m256i m256 = _mm256_set1_epi16(static_cast<int16_t>(0xFF00u | lsbMask));
-				for (; i + 16 <= numElements; i += 16) {
-					const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i * 2));
-					_mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i * 2), _mm256_and_si256(v, m256));
-				}
-			#endif
-			#if defined(__SSE2__)
-				const __m128i m128 = _mm_set1_epi16(static_cast<int16_t>(0xFF00u | lsbMask));
-				for (; i + 8 <= numElements; i += 8) {
-					const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * 2));
-					_mm_storeu_si128(reinterpret_cast<__m128i*>(data + i * 2), _mm_and_si128(v, m128));
-				}
-			#endif
-			for (; i < numElements; ++i) {
-				data[i * 2] &= lsbMask;
-			}
-			return;
-		}
-
-		// Generic fallback for any other (dataSize, minBackup)
-		std::memset(records, ErrorStatus::LSBDrop, numElements);
-		for (size_t i = 0; i < numElements; ++i) {
-			uint8_t* const elemPtr = data + i * dataSize;
-			HalfOpenRange::CopySmall(elemPtr, minBackup, backups + i * minBackup);
-			elemPtr[0] &= lsbMask;
-		}
+		this->m_backupMaskKernel(
+			data,
+			this->GetBackupAddressFromIndex(firstElementIndex),
+			reinterpret_cast<uint8_t*>(&this->m_records[firstElementIndex]),
+			numElements,
+			lsbMask,
+			packedSizes);
 	}
 
 	void ApproximateBufferArrayRecord::PrepareLSBDropOverlapRange(
@@ -1134,74 +930,143 @@ void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPER
 		const size_t dataSize,
 		const uint8_t lsbMask) noexcept
 	{
-		static_assert(sizeof(InjectionRecord) == 1, "Bulk record scan assumes 1-byte InjectionRecord");
-		auto* const __restrict__ records = reinterpret_cast<uint8_t*>(&this->m_records[firstElementIndex]);
+		static_assert(sizeof(InjectionRecord) == 1, "Bulk record checks assume 1-byte InjectionRecord");
+		static_assert(ErrorStatus::None == 0, "Zero-record fast path assumes ErrorStatus::None == 0");
 
-		// Fast path: check if every element in this SIMD read is already ErrorStatus::LSBDrop (0 work!)
-		#if defined(__SSE2__)
-			if (numElements == 16) {
-				const __m128i rec = _mm_loadu_si128(reinterpret_cast<const __m128i*>(records));
-				const __m128i eq  = _mm_cmpeq_epi8(rec, _mm_set1_epi8(static_cast<char>(ErrorStatus::LSBDrop)));
-				if (__builtin_expect(_mm_movemask_epi8(eq) == 0xFFFF, 1)) {
+		auto* const records = reinterpret_cast<uint8_t*>(&this->m_records[firstElementIndex]);
+		constexpr uint8_t kLSBDropByte = static_cast<uint8_t>(ErrorStatus::LSBDrop);
+
+		if (numElements == 32) {
+			#if defined(__AVX2__)
+				const __m256i rec32  = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(records));
+				const __m256i drop32 = _mm256_set1_epi8(static_cast<char>(kLSBDropByte));
+				if (__builtin_expect(_mm256_movemask_epi8(_mm256_cmpeq_epi8(rec32, drop32)) == -1, 1)) {
 					return;
 				}
-			} else if (numElements == 8) {
-				uint64_t rec8;
-				std::memcpy(&rec8, records, sizeof(rec8));
-				constexpr uint64_t kAllDrop8 = static_cast<uint64_t>(ErrorStatus::LSBDrop) * 0x0101010101010101ULL;
-				if (__builtin_expect(rec8 == kAllDrop8, 1)) {
+				if (_mm256_testz_si256(rec32, rec32)) {
+					this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, data, dataSize, lsbMask);
 					return;
 				}
-			}
-		#endif
-		#if defined(__AVX2__)
-			if (numElements == 32) {
-				const __m256i rec = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(records));
-				const __m256i eq  = _mm256_cmpeq_epi8(rec, _mm256_set1_epi8(static_cast<char>(ErrorStatus::LSBDrop)));
-				if (__builtin_expect(static_cast<uint32_t>(_mm256_movemask_epi8(eq)) == 0xFFFFFFFFu, 1)) {
+			#elif defined(__SSE2__)
+				const __m128i lo     = _mm_loadu_si128(reinterpret_cast<const __m128i*>(records));
+				const __m128i hi     = _mm_loadu_si128(reinterpret_cast<const __m128i*>(records + 16));
+				const __m128i drop16 = _mm_set1_epi8(static_cast<char>(kLSBDropByte));
+				const __m128i eqAll  = _mm_and_si128(_mm_cmpeq_epi8(lo, drop16), _mm_cmpeq_epi8(hi, drop16));
+				if (__builtin_expect(_mm_movemask_epi8(eqAll) == 0xFFFF, 1)) {
 					return;
 				}
-			}
-		#endif
-
-		// Mixed overlap (guaranteed !m_hasDirtyWrites -> only None, LSBDrop, or Read)
-		const size_t minBackup = this->m_minimumReadBackupSize;
-		uint8_t* const __restrict__ backups = this->GetBackupAddressFromIndex(firstElementIndex);
-		bool sawNone = false;
-
-		for (size_t i = 0; i < numElements; ++i) {
-			const uint8_t st = records[i];
-			if (__builtin_expect(st == ErrorStatus::LSBDrop, 1)) {
-				continue;
-			}
-			uint8_t* const elemPtr   = data + i * dataSize;
-			uint8_t* const backupPtr = backups + i * minBackup;
-			if (st == ErrorStatus::Read) {
-				// Revert prior BER flip, keep pristine backup, re-apply LSB drop
-				if (minBackup == 1) {
-					elemPtr[0] = backupPtr[0] & lsbMask;
-				} else {
-					HalfOpenRange::CopySmall(backupPtr, minBackup, elemPtr);
-					elemPtr[0] &= lsbMask;
+				const __m128i orAll = _mm_or_si128(lo, hi);
+				if (_mm_movemask_epi8(_mm_cmpeq_epi8(orAll, _mm_setzero_si128())) == 0xFFFF) {
+					this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, data, dataSize, lsbMask);
+					return;
 				}
-				records[i] = ErrorStatus::LSBDrop;
-			} else {
-				// ErrorStatus::None: first-time touch in a partial overlap
-				if (minBackup == 1) {
-					backupPtr[0] = elemPtr[0];
-				} else {
-					HalfOpenRange::CopySmall(elemPtr, minBackup, backupPtr);
+			#else
+				uint64_t w0, w1, w2, w3;
+				std::memcpy(&w0, records,      8);
+				std::memcpy(&w1, records + 8,  8);
+				std::memcpy(&w2, records + 16, 8);
+				std::memcpy(&w3, records + 24, 8);
+				constexpr uint64_t kAllDrop8 = static_cast<uint64_t>(kLSBDropByte) * 0x0101010101010101ULL;
+				if (__builtin_expect(w0 == kAllDrop8 && w1 == kAllDrop8 && w2 == kAllDrop8 && w3 == kAllDrop8, 1)) {
+					return;
 				}
-				elemPtr[0] &= lsbMask;
-				records[i]  = ErrorStatus::LSBDrop;
-				sawNone     = true;
+				if ((w0 | w1 | w2 | w3) == 0) {
+					this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, data, dataSize, lsbMask);
+					return;
+				}
+			#endif
+		} else if (numElements == 16) {
+			#if defined(__SSE2__)
+				const __m128i rec16  = _mm_loadu_si128(reinterpret_cast<const __m128i*>(records));
+				const __m128i drop16 = _mm_set1_epi8(static_cast<char>(kLSBDropByte));
+				if (__builtin_expect(_mm_movemask_epi8(_mm_cmpeq_epi8(rec16, drop16)) == 0xFFFF, 1)) {
+					return;
+				}
+				if (_mm_movemask_epi8(_mm_cmpeq_epi8(rec16, _mm_setzero_si128())) == 0xFFFF) {
+					this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, data, dataSize, lsbMask);
+					return;
+				}
+			#else
+				uint64_t w0, w1;
+				std::memcpy(&w0, records,     8);
+				std::memcpy(&w1, records + 8, 8);
+				constexpr uint64_t kAllDrop8 = static_cast<uint64_t>(kLSBDropByte) * 0x0101010101010101ULL;
+				if (__builtin_expect(w0 == kAllDrop8 && w1 == kAllDrop8, 1)) {
+					return;
+				}
+				if ((w0 | w1) == 0) {
+					this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, data, dataSize, lsbMask);
+					return;
+				}
+			#endif
+		} else if (numElements == 8) {
+			uint64_t rec8;
+			std::memcpy(&rec8, records, sizeof(rec8));
+			constexpr uint64_t kAllDrop8 = static_cast<uint64_t>(kLSBDropByte) * 0x0101010101010101ULL;
+			if (__builtin_expect(rec8 == kAllDrop8, 1)) {
+				return;
+			}
+			if (rec8 == 0) {
+				this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, data, dataSize, lsbMask);
+				return;
+			}
+		} else if (numElements == 4) {
+			uint32_t rec4;
+			std::memcpy(&rec4, records, sizeof(rec4));
+			constexpr uint32_t kAllDrop4 = static_cast<uint32_t>(kLSBDropByte) * 0x01010101u;
+			if (__builtin_expect(rec4 == kAllDrop4, 1)) {
+				return;
+			}
+			if (rec4 == 0) {
+				this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, data, dataSize, lsbMask);
+				return;
 			}
 		}
 
-		if (sawNone) {
-			this->m_lowestInjectedElement  = std::min(this->m_lowestInjectedElement, firstElementIndex);
-			this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, firstElementIndex + numElements);
-			this->RecordDirtySpan(firstElementIndex, numElements);
+		this->m_lowestInjectedElement  = std::min(this->m_lowestInjectedElement, firstElementIndex);
+		this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, firstElementIndex + numElements);
+
+		uint8_t* const backups = this->GetBackupAddressFromIndex(firstElementIndex);
+		const size_t minBackup = this->m_minimumReadBackupSize;
+
+		size_t runStart = 0;
+		size_t runLen   = 0;
+
+		for (size_t i = 0; i < numElements; ++i) {
+			const uint8_t status = records[i];
+			if (__builtin_expect(status == kLSBDropByte, 1)) {
+				if (runLen != 0) {
+					this->RecordDirtySpan(firstElementIndex + runStart, runLen);
+					runLen = 0;
+				}
+				continue;
+			}
+
+			uint8_t* const elemPtr   = data + i * dataSize;
+			uint8_t* const backupPtr = backups + i * minBackup;
+
+			if (status == ErrorStatus::None) {
+				HalfOpenRange::CopySmall(elemPtr, minBackup, backupPtr);
+				elemPtr[0] &= lsbMask;
+				records[i]  = kLSBDropByte;
+				if (runLen == 0) {
+					runStart = i;
+				}
+				++runLen;
+			} else {
+				// ErrorStatus::Read: restore clean backup, re-apply LSB mask, and revert status to LSBDrop
+				if (runLen != 0) {
+					this->RecordDirtySpan(firstElementIndex + runStart, runLen);
+					runLen = 0;
+				}
+				HalfOpenRange::CopySmall(backupPtr, minBackup, elemPtr);
+				elemPtr[0] &= lsbMask;
+				records[i]  = kLSBDropByte;
+			}
+		}
+
+		if (runLen != 0) {
+			this->RecordDirtySpan(firstElementIndex + runStart, runLen);
 		}
 	}
 #endif

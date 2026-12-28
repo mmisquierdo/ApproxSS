@@ -83,6 +83,7 @@ APPROXSS_SRCS := \
 	access-handler.cpp \
 	approx-globals.cpp \
 	approximate-buffer.cpp \
+	simd-buffer-kernels.cpp \
 	approximate-buffer-array-record.cpp \
 	approximate-buffer-map-record.cpp \
 	configuration-input.cpp \

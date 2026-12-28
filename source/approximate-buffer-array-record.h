@@ -10,6 +10,7 @@
 #include <array>
 #include <memory>
 #include <vector>
+#include "simd-buffer-kernels.h"
 
 #if defined(__AVX2__)
     #include <immintrin.h>
@@ -118,15 +119,17 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
             size_t m_writeSupportRecordsCapacity = 0;
         #endif
 
-		struct DirtySpan {
-			uint32_t start;
-			uint32_t len;
-		};
+		using DirtySpan = SimdBufferKernels::DirtySpan;
 
 		static constexpr size_t kMaxDirtySpans = 1024;
 		std::vector<DirtySpan> m_dirtySpans;
 		bool m_dirtyListOverflow = false;
 		bool m_hasDirtyWrites    = false;
+
+		#if LSB_DROPPING
+			SimdBufferKernels::BackupMaskKernelFn m_backupMaskKernel = nullptr;
+		#endif
+		SimdBufferKernels::RestoreSpansKernelFn m_restoreSpansKernel = nullptr;
 
 		size_t m_highestInjectedElement;
 		size_t m_lowestInjectedElement;
