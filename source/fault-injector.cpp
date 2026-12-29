@@ -1,6 +1,5 @@
 #include "fault-injector.h"
 
-
 std::array<std::default_random_engine, FaultInjector::genSize> FaultInjector::generator;
 std::uniform_real_distribution<double> FaultInjector::occurrenceDistribution{0.0f, 1.0f};
 
@@ -460,20 +459,63 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 
 		// Zero-work batch fast exit when no LSB dropping and no faults can occur
 		const bool noLsbDrop =
-			#if LSB_DROPPING
-				!this->HasLSBDropping();
-			#else
-				true;
-			#endif
+		#if LSB_DROPPING
+			!this->HasLSBDropping();
+		#else
+			true;
+		#endif
 		if (noLsbDrop &&
-		    (!plan.hasActiveBer ||
-		     this->m_bitDepth == 0 ||
-		     (this->m_bitDepth <= 64 && plan.mode == SkipMode::AllDeterministic && plan.alwaysFlipMask == 0))) {
+			(!plan.hasActiveBer ||
+			this->m_bitDepth == 0 ||
+			(this->m_bitDepth <= 64 && plan.mode == SkipMode::AllDeterministic && plan.alwaysFlipMask == 0))) {
 			g_injectionCalls += numElements;
 			return;
 		}
 
-		// Rare fallback (LSB_DROPPING, bitDepth > 64, alwaysFlipMask != 0, DirectPerBit)
+		#if LSB_DROPPING
+		// Permanent-write LSB_DROPPING batch path (no backup needed)
+		if (this->HasLSBDropping() && toBackup == nullptr) {
+			const size_t bitDepth  = this->m_bitDepth;
+			const bool noActiveBer = !plan.hasActiveBer || bitDepth == 0 || this->m_LSBDropped >= bitDepth;
+			const bool canBatch    = noActiveBer || (bitDepth <= 64 && plan.mode == SkipMode::GeometricSkipNoAlways);
+
+			if (canBatch) {
+				MaskLSBDropElements(data, numElements, dataSize, this->m_lsbDropMask);
+				g_injectionCalls += numElements;
+				if (noActiveBer) {
+					return;
+				}
+
+				if (__builtin_expect(!s.initialized, 0)) {
+					s.initialized    = true;
+					s.slowSkipBudget = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+				}
+				if (__builtin_expect(s.slowSkipBudget >= numElements, 1)) {
+					s.slowSkipBudget -= numElements;
+					return;
+				}
+
+				size_t elem = static_cast<size_t>(s.slowSkipBudget);
+				while (elem < numElements) {
+					const uint64_t flipMask = CustomInjector::SampleConditionalBits(plan);
+					CustomInjector::ApplyFlipMask(
+						data + elem * dataSize, bitDepth, flipMask, nullptr
+						IF_COMMA_LOGGING_FAULTS(injectedByBit));
+
+					const uint64_t skip    = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+					const size_t remaining = numElements - elem - 1;
+					if (__builtin_expect(skip >= remaining, 1)) {
+						s.slowSkipBudget = skip - remaining;
+						return;
+					}
+					elem += 1 + static_cast<size_t>(skip);
+				}
+				return;
+			}
+		}
+		#endif
+
+		// Rare fallback (LSB_DROPPING with backup, bitDepth > 64, alwaysFlipMask != 0, DirectPerBit)
 		for (size_t i = 0; i < numElements; ++i) {
 			++g_injectionCalls;
 			this->InjectFaultSlow(
@@ -789,17 +831,65 @@ uint64_t CustomInjector::InitFastReadSkipSlow() noexcept {
 		}
 
 		const bool noLsbDrop =
-			#if LSB_DROPPING
-				!this->HasLSBDropping();
-			#else
-				true;
-			#endif
+		#if LSB_DROPPING
+			!this->HasLSBDropping();
+		#else
+			true;
+		#endif
 		if (noLsbDrop && (!plan.hasActiveBer || bitDepth == 0)) {
 			g_injectionCalls += numElements;
 			return;
 		}
 
-		// Rare fallback (LSB_DROPPING, bitDepth > 64, ber >= 1.0, high BER direct loop)
+		#if LSB_DROPPING
+		// Permanent-write LSB_DROPPING batch path (no backup needed)
+		if (this->HasLSBDropping() && toBackup == nullptr) {
+			const size_t countStart = this->m_LSBDropped;
+			const bool noActiveBer  = !plan.hasActiveBer || bitDepth == 0 || countStart >= bitDepth;
+			const bool canBatch     = noActiveBer || (bitDepth <= 64 && plan.ber < 1.0 && plan.useGeometric);
+
+			if (canBatch) {
+				MaskLSBDropElements(data, numElements, dataSize, this->m_lsbDropMask);
+				g_injectionCalls += numElements;
+				if (noActiveBer) {
+					return;
+				}
+
+				const size_t activeBits  = bitDepth - countStart;
+				const uint64_t totalBits = static_cast<uint64_t>(numElements) * activeBits;
+				if (__builtin_expect(!s.initialized, 0)) {
+					s.initialized    = true;
+					s.slowSkipBudget = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+				}
+				if (__builtin_expect(s.slowSkipBudget >= totalBits, 1)) {
+					s.slowSkipBudget -= totalBits;
+					return;
+				}
+
+				size_t elem      = static_cast<size_t>(s.slowSkipBudget / activeBits);
+				s.slowSkipBudget = s.slowSkipBudget % activeBits;
+
+				while (true) {
+					const uint64_t flipMask = CustomInjector::SampleUniformHits(
+						s.slowSkipBudget, plan.negInvLogSurvival, countStart, bitDepth);
+					CustomInjector::ApplyFlipMask(
+						data + elem * dataSize, bitDepth, flipMask, nullptr
+						IF_COMMA_LOGGING_FAULTS(injectedByBit));
+
+					const uint64_t remainingBits = static_cast<uint64_t>(numElements - elem - 1) * activeBits;
+					if (__builtin_expect(s.slowSkipBudget >= remainingBits, 1)) {
+						s.slowSkipBudget -= remainingBits;
+						return;
+					}
+
+					elem            += 1 + static_cast<size_t>(s.slowSkipBudget / activeBits);
+					s.slowSkipBudget = s.slowSkipBudget % activeBits;
+				}
+			}
+		}
+		#endif
+
+		// Rare fallback (LSB_DROPPING with backup, bitDepth > 64, ber >= 1.0, high BER direct loop)
 		for (size_t i = 0; i < numElements; ++i) {
 			++g_injectionCalls;
 			this->InjectFaultSlow(

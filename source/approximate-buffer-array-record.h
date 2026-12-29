@@ -173,8 +173,10 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 
 		static constexpr size_t kMaxDirtySpans = 1024;
 		std::vector<DirtySpan> m_dirtySpans;
-		bool m_dirtyListOverflow = false;
-		bool m_hasDirtyWrites    = false;
+		std::vector<DirtySpan> m_dirtyWriteSpans;
+		bool m_dirtyListOverflow      = false;
+		bool m_dirtyWriteListOverflow = false;
+		bool m_hasDirtyWrites         = false;
 
 		#if LSB_DROPPING
 			SimdBufferKernels::BackupMaskKernelFn m_backupMaskKernel = nullptr;
@@ -231,6 +233,43 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 				this->m_dirtyListOverflow = true;
 			}
 		}
+
+		[[gnu::always_inline]] inline void RecordDirtyWriteSpan(const size_t start, const size_t len) noexcept {
+			if (__builtin_expect(this->m_dirtyWriteListOverflow || len == 0, 0)) {
+				return;
+			}
+			if (__builtin_expect(
+					(start + len) > std::numeric_limits<uint32_t>::max(), 0)) {
+				this->m_dirtyWriteListOverflow = true;
+				return;
+			}
+			const uint32_t s = static_cast<uint32_t>(start);
+			const uint32_t l = static_cast<uint32_t>(len);
+			if (!this->m_dirtyWriteSpans.empty()) {
+				DirtySpan& back = this->m_dirtyWriteSpans.back();
+				if (back.start + back.len == s) {
+					back.len += l;
+					return;
+				}
+			}
+			if (__builtin_expect(this->m_dirtyWriteSpans.size() < kMaxDirtySpans, 1)) {
+				this->m_dirtyWriteSpans.push_back(DirtySpan{ s, l });
+			} else {
+				this->m_dirtyWriteListOverflow = true;
+			}
+		}
+
+		void FlushPendingWritesInRange(
+			size_t rangeStart,
+			size_t rangeEnd,
+			ADDRINT rangeBaseAddr,
+			size_t dataSize);
+
+		void ClearReadFaultsInRange(
+			size_t rangeStart,
+			size_t rangeEnd,
+			ADDRINT rangeBaseAddr,
+			size_t dataSize);
 
 		#if LSB_DROPPING
 			void MarkReadFaultInjected(uint8_t* const data) override {

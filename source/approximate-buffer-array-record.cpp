@@ -50,8 +50,10 @@ void ApproximateBufferArrayRecord::InitializeRecordsAndBackups(const int64_t /*p
 	this->m_lowestInjectedElement  = this->m_numElements;
 	this->m_highestInjectedElement = 0;
 	this->m_dirtySpans.clear();
-	this->m_dirtyListOverflow = false;
-	this->m_hasDirtyWrites    = false;
+	this->m_dirtyWriteSpans.clear();
+	this->m_dirtyListOverflow      = false;
+	this->m_dirtyWriteListOverflow = false;
+	this->m_hasDirtyWrites         = false;
 
 	if (__builtin_expect(this->m_inRetentionCache, 1)) {
 		this->UnlinkFromRetentionCache();
@@ -77,10 +79,10 @@ void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAway
 
 //WAS LOCKED
 bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
-	if (this->m_isActive >= 1) { // if there's at least one thread using it...
+	if (this->m_isActive >= 1) {
 		this->m_isActive--;
 
-		if (this->m_isActive == 0) { // failsafe against repeated retirements
+		if (this->m_isActive == 0) {
 			const size_t lowest     = this->m_lowestInjectedElement;
 			const size_t highestEnd = this->m_highestInjectedElement;
 
@@ -89,21 +91,41 @@ bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 				const size_t dataSize  = this->m_dataSizeInBytes;
 				const ADDRINT baseAddr = this->initial();
 
-				if (__builtin_expect(!this->m_dirtyListOverflow && !this->m_hasDirtyWrites, 1)) {
-					if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
-						this->m_restoreSpansKernel(
-							this->m_dirtySpans,
-							reinterpret_cast<uint8_t*>(baseAddr),
-							this->m_readBackups.get(),
-							reinterpret_cast<uint8_t*>(records),
-							dataSize,
-							this->m_minimumReadBackupSize);
+				// Pass 1: Drain all pending ErrorStatus::Write runs (leaves Read/LSBDrop untouched)
+				if (__builtin_expect(this->m_hasDirtyWrites, 0)) {
+					if (__builtin_expect(!this->m_dirtyWriteListOverflow, 1)) {
+						for (const DirtySpan& span : this->m_dirtyWriteSpans) {
+							this->FlushPendingWritesInRange(
+								span.start,
+								static_cast<size_t>(span.start) + span.len,
+								baseAddr + static_cast<size_t>(span.start) * dataSize,
+								dataSize);
+						}
 					} else {
-						for (const DirtySpan& span : this->m_dirtySpans) {
-							const size_t end = static_cast<size_t>(span.start) + span.len;
-							for (size_t i = span.start; i < end; ++i) {
-								if (records[i].errorStatus != ErrorStatus::None) {
-									this->ProcessReadMemoryElement(records, i, baseAddr + i * dataSize IF_COMMA_LSBDROPPED(true));
+						this->FlushPendingWritesInRange(
+							lowest, highestEnd, baseAddr + lowest * dataSize, dataSize);
+					}
+				}
+
+				// Pass 2: Restore all remaining Read/LSBDrop faults (all Write bytes are now None)
+				if (__builtin_expect(!this->m_dirtyListOverflow, 1)) {
+					if (!this->m_dirtySpans.empty()) {
+						if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
+							this->m_restoreSpansKernel(
+								this->m_dirtySpans,
+								reinterpret_cast<uint8_t*>(baseAddr),
+								this->m_readBackups.get(),
+								reinterpret_cast<uint8_t*>(records),
+								dataSize,
+								this->m_minimumReadBackupSize);
+						} else {
+							for (const DirtySpan& span : this->m_dirtySpans) {
+								const size_t end = static_cast<size_t>(span.start) + span.len;
+								for (size_t i = span.start; i < end; ++i) {
+									if (records[i].errorStatus != ErrorStatus::None) {
+										this->ReverseFaultyRead(i, baseAddr + i * dataSize);
+										records[i].errorStatus = ErrorStatus::None;
+									}
 								}
 							}
 						}
@@ -112,70 +134,58 @@ bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 					if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
 						size_t i = lowest;
 
-					#if defined(__AVX2__)
+						#if defined(__AVX2__)
 						const __m256i zero = _mm256_setzero_si256();
 						for (; i + 32 <= highestEnd; i += 32) {
-							const __m256i chunk = _mm256_loadu_si256(
-								reinterpret_cast<const __m256i*>(&records[i]));
+							const __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&records[i]));
 							uint32_t nonZeroMask = ~static_cast<uint32_t>(
 								_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, zero)));
-
 							while (nonZeroMask != 0) {
-								const unsigned offset     = static_cast<unsigned>(__builtin_ctz(nonZeroMask));
-								const size_t elementIndex = i + offset;
-								this->ProcessReadMemoryElement(
-									records, elementIndex, baseAddr + elementIndex * dataSize
-									IF_COMMA_LSBDROPPED(true));
+								const size_t elem = i + static_cast<unsigned>(__builtin_ctz(nonZeroMask));
+								this->ReverseFaultyRead(elem, baseAddr + elem * dataSize);
+								records[elem].errorStatus = ErrorStatus::None;
 								nonZeroMask &= (nonZeroMask - 1);
 							}
 						}
-					#elif defined(__SSE2__)
+						#elif defined(__SSE2__)
 						const __m128i zero = _mm_setzero_si128();
 						for (; i + 16 <= highestEnd; i += 16) {
-							const __m128i chunk = _mm_loadu_si128(
-								reinterpret_cast<const __m128i*>(&records[i]));
-							// XOR with 0xFFFF (not ~) so upper 16 bits stay 0
+							const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&records[i]));
 							uint32_t nonZeroMask = static_cast<uint32_t>(
 								_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, zero))) ^ 0xFFFFu;
-
 							while (nonZeroMask != 0) {
-								const unsigned offset     = static_cast<unsigned>(__builtin_ctz(nonZeroMask));
-								const size_t elementIndex = i + offset;
-								this->ProcessReadMemoryElement(
-									records, elementIndex, baseAddr + elementIndex * dataSize
-									IF_COMMA_LSBDROPPED(true));
+								const size_t elem = i + static_cast<unsigned>(__builtin_ctz(nonZeroMask));
+								this->ReverseFaultyRead(elem, baseAddr + elem * dataSize);
+								records[elem].errorStatus = ErrorStatus::None;
 								nonZeroMask &= (nonZeroMask - 1);
 							}
 						}
-					#else
-						// Portable 64-bit word scan (8 records per check, endian-independent)
+						#else
 						for (; i + 8 <= highestEnd; i += 8) {
 							uint64_t word;
 							std::memcpy(&word, &records[i], sizeof(word));
-							if (word == 0) {
-								continue;
-							}
-							for (size_t offset = 0; offset < 8; ++offset) {
-								if (records[i + offset].errorStatus != ErrorStatus::None) {
-									const size_t elementIndex = i + offset;
-									this->ProcessReadMemoryElement(records, elementIndex, baseAddr + elementIndex * dataSize IF_COMMA_LSBDROPPED(true));
+							if (word == 0) { continue; }
+							for (size_t k = 0; k < 8; ++k) {
+								if (records[i + k].errorStatus != ErrorStatus::None) {
+									this->ReverseFaultyRead(i + k, baseAddr + (i + k) * dataSize);
+									records[i + k].errorStatus = ErrorStatus::None;
 								}
 							}
 						}
-					#endif
+						#endif
 
-						// Scalar tail for the remaining elements
 						for (; i < highestEnd; ++i) {
 							if (records[i].errorStatus != ErrorStatus::None) {
-								this->ProcessReadMemoryElement(records, i, baseAddr + i * dataSize IF_COMMA_LSBDROPPED(true));
+								this->ReverseFaultyRead(i, baseAddr + i * dataSize);
+								records[i].errorStatus = ErrorStatus::None;
 							}
 						}
 					} else {
-						// Fallback when sizeof(InjectionRecord) != 1 (or ErrorStatus::None != 0)
 						ADDRINT address = baseAddr + lowest * dataSize;
-						for (size_t elementIndex = lowest; elementIndex < highestEnd; ++elementIndex, address += dataSize) {
-							if (records[elementIndex].errorStatus != ErrorStatus::None) {
-								this->ProcessReadMemoryElement(records, elementIndex, address IF_COMMA_LSBDROPPED(true));
+						for (size_t i = lowest; i < highestEnd; ++i, address += dataSize) {
+							if (records[i].errorStatus != ErrorStatus::None) {
+								this->ReverseFaultyRead(i, address);
+								records[i].errorStatus = ErrorStatus::None;
 							}
 						}
 					}
@@ -183,8 +193,10 @@ bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
 			}
 
 			this->m_dirtySpans.clear();
-			this->m_dirtyListOverflow = false;
-			this->m_hasDirtyWrites    = false;
+			this->m_dirtyWriteSpans.clear();
+			this->m_dirtyListOverflow      = false;
+			this->m_dirtyWriteListOverflow = false;
+			this->m_hasDirtyWrites         = false;
 
 			this->GiveAwayRecordsAndBackups(giveAwayRecords);
 
@@ -417,7 +429,12 @@ void ApproximateBufferArrayRecord::InjectReadMemoryElement(const ADDRINT accesse
 
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(
+    const ADDRINT initialAddress,
+    const uint32_t accessSize,
+    const bool isThreadInjectionEnabled
+    IF_COMMA_PIN_LOCKED(const bool isBufferInThread))
+{
     const bool shouldInject = this->GetShouldInject(ErrorCategory::Write, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 
     this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Write, accessSize);
@@ -437,8 +454,12 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(const ADDRINT initialAd
         const size_t clampedEnd   = std::min(endElementIndex, highestEnd);
         if (clampedStart < clampedEnd) {
             InjectionRecord* const records = this->m_records.get();
-            for (size_t elementIndex = clampedStart; elementIndex < clampedEnd; ++elementIndex) {
-                this->ProcessWrittenMemoryElement(records, elementIndex, ErrorStatus::None, false);
+            if constexpr (sizeof(InjectionRecord) == 1) {
+                std::memset(reinterpret_cast<uint8_t*>(&records[clampedStart]), ErrorStatus::None, clampedEnd - clampedStart);
+            } else {
+                for (size_t elementIndex = clampedStart; elementIndex < clampedEnd; ++elementIndex) {
+                    records[elementIndex].errorStatus = ErrorStatus::None;
+                }
             }
         }
         return;
@@ -447,14 +468,23 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSIMD(const ADDRINT initialAd
     const auto idx                 = this->GetIndexingParams();
     const size_t firstElementIndex = idx.GetIndex(initialAddress);
     const size_t endElementIndex   = idx.GetIndex(initialAddress + accessSize);
+    const size_t numElements       = endElementIndex - firstElementIndex;
+    if (__builtin_expect(numElements == 0, 0)) {
+        return;
+    }
 
     this->m_lowestInjectedElement  = std::min(this->m_lowestInjectedElement, firstElementIndex);
     this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, endElementIndex);
-	this->m_hasDirtyWrites = true;
+    this->m_hasDirtyWrites         = true;
+    this->RecordDirtyWriteSpan(firstElementIndex, numElements);
 
     InjectionRecord* const records = this->m_records.get();
-    for (size_t elementIndex = firstElementIndex; elementIndex < endElementIndex; ++elementIndex) {
-        this->ProcessWrittenMemoryElement(records, elementIndex, ErrorStatus::Write, true);
+    if constexpr (sizeof(InjectionRecord) == 1) {
+        std::memset(reinterpret_cast<uint8_t*>(&records[firstElementIndex]), ErrorStatus::Write, numElements);
+    } else {
+        for (size_t elementIndex = firstElementIndex; elementIndex < endElementIndex; ++elementIndex) {
+            records[elementIndex].errorStatus = ErrorStatus::Write;
+        }
     }
 }
 
@@ -472,10 +502,14 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementSafe(const ADDR
 	this->HandleMemoryWriteSingleElementUnsafe(accessedAddress, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 }
 
-void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
-    const bool shouldInject = this->GetShouldInject(ErrorCategory::Write, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
+void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementUnsafe(
+	const ADDRINT accessedAddress,
+	const bool isThreadInjectionEnabled
+	IF_COMMA_PIN_LOCKED(const bool isBufferInThread))
+{
+	const bool shouldInject = this->GetShouldInject(ErrorCategory::Write, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 
-    this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Write, this->m_dataSizeInBytes);
+	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Write, this->m_dataSizeInBytes);
 
 	if (!shouldInject) {
 		const size_t lowest     = this->m_lowestInjectedElement;
@@ -486,7 +520,7 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementUnsafe(const AD
 
 		const size_t elementIndex = this->GetIndexFromAddress(accessedAddress);
 		if ((elementIndex - lowest) < (highestEnd - lowest)) {
-			this->ProcessWrittenMemoryElement(this->m_records.get(), elementIndex, ErrorStatus::None, false);
+			this->m_records[elementIndex].errorStatus = ErrorStatus::None;
 		}
 		return;
 	}
@@ -494,12 +528,17 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteSingleElementUnsafe(const AD
 	const size_t elementIndex      = this->GetIndexFromAddress(accessedAddress);
 	this->m_lowestInjectedElement  = std::min(this->m_lowestInjectedElement, elementIndex);
 	this->m_highestInjectedElement = std::max(this->m_highestInjectedElement, elementIndex + 1);
-	this->m_hasDirtyWrites = true;
-	this->ProcessWrittenMemoryElement(this->m_records.get(), elementIndex, ErrorStatus::Write, true);
+	this->m_hasDirtyWrites         = true;
+	this->RecordDirtyWriteSpan(elementIndex, 1);
+	this->m_records[elementIndex].errorStatus = ErrorStatus::Write;
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPERAND const* const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(
+    IMULTI_ELEMENT_OPERAND const* const memOpInfo,
+    const bool isThreadInjectionEnabled
+    IF_COMMA_PIN_LOCKED(const bool isBufferInThread))
+{
     const bool shouldInject  = this->GetShouldInject(ErrorCategory::Write, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
     const UINT32 numElements = memOpInfo->NumOfElements();
 
@@ -521,7 +560,7 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPE
         for (UINT32 i = 0; i < numElements; ++i) {
             const size_t elementIndex = idx.GetIndex(memOpInfo->ElementAddress(i));
             if ((elementIndex - lowest) < dirtySpan) {
-                this->ProcessWrittenMemoryElement(records, elementIndex, ErrorStatus::None, false);
+                records[elementIndex].errorStatus = ErrorStatus::None;
             }
         }
         return;
@@ -536,16 +575,22 @@ void ApproximateBufferArrayRecord::HandleMemoryWriteScattered(IMULTI_ELEMENT_OPE
         const size_t elementIndex = idx.GetIndex(memOpInfo->ElementAddress(i));
         lowest     = std::min(lowest, elementIndex);
         highestEnd = std::max(highestEnd, elementIndex + 1);
-        this->ProcessWrittenMemoryElement(records, elementIndex, ErrorStatus::Write, true);
+        this->RecordDirtyWriteSpan(elementIndex, 1);
+        records[elementIndex].errorStatus = ErrorStatus::Write;
     }
 
     this->m_lowestInjectedElement  = lowest;
     this->m_highestInjectedElement = highestEnd;
-	this->m_hasDirtyWrites = true;
+    this->m_hasDirtyWrites         = true;
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAddress, const uint32_t accessSize, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(
+	const ADDRINT initialAddress,
+	const uint32_t accessSize,
+	const bool isThreadInjectionEnabled
+	IF_COMMA_PIN_LOCKED(const bool isBufferInThread))
+{
 	const bool shouldInject = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, accessSize);
@@ -578,51 +623,21 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 		}
 	#endif
 
-	auto resolveDirtyRange = [&](const size_t firstElementIndex, const size_t lowest, const size_t highestEnd) {
-		const size_t loopStart = std::max(firstElementIndex, lowest);
-		const size_t loopEnd   = std::min(firstElementIndex + numElements, highestEnd);
-		if (loopStart >= loopEnd) {
-			return;
-		}
-
-		auto* const records = this->m_records.get();
-		if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
-			size_t idx = loopStart;
-			for (; idx + 8 <= loopEnd; idx += 8) {
-				uint64_t word;
-				std::memcpy(&word, &records[idx], sizeof(word));
-				if (__builtin_expect(word != 0, 0)) {
-					for (size_t k = 0; k < 8; ++k) {
-						if (records[idx + k].errorStatus != ErrorStatus::None) {
-							this->ProcessReadMemoryElement(
-								records, idx + k,
-								initialAddress + (idx + k - firstElementIndex) * dataSize);
-						}
-					}
-				}
-			}
-			for (; idx < loopEnd; ++idx) {
-				if (__builtin_expect(records[idx].errorStatus != ErrorStatus::None, 0)) {
-					this->ProcessReadMemoryElement(
-						records, idx,
-						initialAddress + (idx - firstElementIndex) * dataSize);
-				}
-			}
-		} else {
-			ADDRINT currentAddress = initialAddress + (loopStart - firstElementIndex) * dataSize;
-			for (size_t idx = loopStart; idx < loopEnd; ++idx, currentAddress += dataSize) {
-				if (__builtin_expect(records[idx].errorStatus != ErrorStatus::None, 0)) {
-					this->ProcessReadMemoryElement(records, idx, currentAddress);
-				}
-			}
-		}
-	};
+	const size_t lowest     = this->m_lowestInjectedElement;
+	const size_t highestEnd = this->m_highestInjectedElement;
 
 	if (!shouldInject) {
-		const size_t lowest     = this->m_lowestInjectedElement;
-		const size_t highestEnd = this->m_highestInjectedElement;
 		if (lowest < highestEnd) {
-			resolveDirtyRange(indexer.GetIndex(initialAddress), lowest, highestEnd);
+			const size_t firstElementIndex = indexer.GetIndex(initialAddress);
+			const size_t loopStart         = std::max(firstElementIndex, lowest);
+			const size_t loopEnd           = std::min(firstElementIndex + numElements, highestEnd);
+			if (loopStart < loopEnd) {
+				const ADDRINT loopBaseAddr = initialAddress + (loopStart - firstElementIndex) * dataSize;
+				if (__builtin_expect(this->m_hasDirtyWrites, 0)) {
+					this->FlushPendingWritesInRange(loopStart, loopEnd, loopBaseAddr, dataSize);
+				}
+				this->ClearReadFaultsInRange(loopStart, loopEnd, loopBaseAddr, dataSize);
+			}
 		}
 		return;
 	}
@@ -636,7 +651,6 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 		if (hasLSBDropping) {
 			const size_t firstElementIndex = indexer.GetIndex(initialAddress);
 			const bool canBatchLSB =
-				!this->m_hasDirtyWrites &&
 				indexer.isPowerOfTwoSize &&
 				sizeof(InjectionRecord) == 1 &&
 				(static_cast<size_t>(accessSize) == (numElements << indexer.dataSizeShift)) &&
@@ -644,10 +658,8 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 				this->m_faultInjector.CanBatchAfterLSBDrop<ErrorCategory::Read>();
 
 			if (__builtin_expect(canBatchLSB, 1)) {
-				const uint8_t lsbMask   = this->m_faultInjector.GetLSBDropMask();
-				uint8_t* const dataPtr  = reinterpret_cast<uint8_t*>(initialAddress);
-				const size_t lowest     = this->m_lowestInjectedElement;
-				const size_t highestEnd = this->m_highestInjectedElement;
+				const uint8_t lsbMask  = this->m_faultInjector.GetLSBDropMask();
+				uint8_t* const dataPtr = reinterpret_cast<uint8_t*>(initialAddress);
 
 				const bool overlapsDirty =
 					(lowest < highestEnd) &&
@@ -657,6 +669,12 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 				if (__builtin_expect(!overlapsDirty, 1)) {
 					this->BackupAndMaskLSBDropRange(firstElementIndex, numElements, dataPtr, dataSize, lsbMask);
 				} else {
+					if (__builtin_expect(this->m_hasDirtyWrites, 0)) {
+						const size_t loopStart = std::max(firstElementIndex, lowest);
+						const size_t loopEnd   = std::min(firstElementIndex + numElements, highestEnd);
+						this->FlushPendingWritesInRange(
+							loopStart, loopEnd, initialAddress + (loopStart - firstElementIndex) * dataSize, dataSize);
+					}
 					this->PrepareLSBDropOverlapRange(firstElementIndex, numElements, dataPtr, dataSize, lsbMask);
 				}
 
@@ -675,44 +693,16 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSIMD(const ADDRINT initialAdd
 		constexpr bool canUseBatch = true;
 	#endif
 
-	const size_t lowest     = this->m_lowestInjectedElement;
-	const size_t highestEnd = this->m_highestInjectedElement;
-
 	if (lowest < highestEnd) {
 		const size_t firstElementIndex = indexer.GetIndex(initialAddress);
-		const bool overlapsDirty =
-			(firstElementIndex < highestEnd) &&
-			((firstElementIndex + numElements) > lowest);
-
-		if (overlapsDirty) {
-			if (__builtin_expect(!this->m_hasDirtyWrites && canUseBatch, 1)) {
-				resolveDirtyRange(firstElementIndex, lowest, highestEnd);
-			} else {
-				// Exact interleaved path when write faults or LSB dropping are active
-				const ADDRINT finalAddress = initialAddress + accessSize;
-				const size_t dirtySpan     = highestEnd - lowest;
-				auto* const records        = this->m_records.get();
-				ADDRINT currentAddress     = initialAddress;
-
-				for (size_t idx = firstElementIndex; currentAddress < finalAddress; ++idx, currentAddress += dataSize) {
-					#if LSB_DROPPING
-						uint8_t statusAfter = ErrorStatus::None;
-					#endif
-					if ((idx - lowest) < dirtySpan) {
-						#if LSB_DROPPING
-							statusAfter =
-						#endif
-							this->ProcessReadMemoryElement(records, idx, currentAddress);
-					}
-					this->InjectReadMemoryElement(
-						currentAddress
-						#if LSB_DROPPING
-							, statusAfter, hasLSBDropping
-						#endif
-						IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
-				}
-				return;
+		const size_t loopStart         = std::max(firstElementIndex, lowest);
+		const size_t loopEnd           = std::min(firstElementIndex + numElements, highestEnd);
+		if (loopStart < loopEnd) {
+			const ADDRINT loopBaseAddr = initialAddress + (loopStart - firstElementIndex) * dataSize;
+			if (__builtin_expect(this->m_hasDirtyWrites, 0)) {
+				this->FlushPendingWritesInRange(loopStart, loopEnd, loopBaseAddr, dataSize);
 			}
+			this->ClearReadFaultsInRange(loopStart, loopEnd, loopBaseAddr, dataSize);
 		}
 	}
 
@@ -788,12 +778,20 @@ void ApproximateBufferArrayRecord::HandleMemoryReadSingleElementUnsafe(const ADD
 }
 
 //WAS LOCKED
-void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPERAND const* const memOpInfo, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) {
+void ApproximateBufferArrayRecord::HandleMemoryReadScattered(
+	IMULTI_ELEMENT_OPERAND const* const memOpInfo,
+	const bool isThreadInjectionEnabled
+	IF_COMMA_PIN_LOCKED(const bool isBufferInThread))
+{
 	const UINT32 numElements = memOpInfo->NumOfElements();
 	const bool shouldInject  = this->GetShouldInject(ErrorCategory::Read, isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(isBufferInThread));
 	const size_t dataSize    = this->m_dataSizeInBytes;
 
 	this->m_periodLog.IncreaseAccess(shouldInject IF_COMMA_PIN_LOCKED(isBufferInThread), AccessTypes::Read, dataSize * numElements);
+
+	if (__builtin_expect(numElements == 0, 0)) {
+		return;
+	}
 
 	const size_t lowest     = this->m_lowestInjectedElement;
 	const size_t highestEnd = this->m_highestInjectedElement;
@@ -803,32 +801,19 @@ void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPER
 		return;
 	}
 
-	// memOpInfo->NumOfElements() > 0 already checked
-	if (!shouldInject) {
-		auto* const records    = this->m_records.get();
-		const auto indexer     = this->GetIndexingParams();
-		const size_t dirtySpan = highestEnd - lowest;
-		UINT32 i = 0;
-		do {
-			const ADDRINT addr = memOpInfo->ElementAddress(i);
-			const size_t idx   = indexer.GetIndex(addr);
-			if ((idx - lowest) < dirtySpan) {
-				this->ProcessReadMemoryElement(records, idx, addr);
-			}
-		} while (++i < numElements);
+	// Clean-buffer fast path: O(1) skip with ZERO virtual ElementAddress(i) calls
+	if (__builtin_expect(!hasDirty, 1)) {
+		if (__builtin_expect(this->m_faultInjector.TryConsumeFastSkip<ErrorCategory::Read>(numElements), 1)) {
+			return;
+		}
 
-		return;
-	}
+		#if LSB_DROPPING
+			const bool hasLSBDropping = this->m_faultInjector.HasLSBDropping();
+		#endif
+		#if LOG_FAULTS
+			decltype(auto) errorCountsByBit = this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read);
+		#endif
 
-	#if LSB_DROPPING
-		const bool hasLSBDropping = this->m_faultInjector.HasLSBDropping();
-	#endif
-	#if LOG_FAULTS
-		decltype(auto) errorCountsByBit = this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read);
-	#endif
-
-	// Fast path: buffer is clean — skip Pass 1, records, indexer, and stack buffer
-	if (!hasDirty) {
 		UINT32 i = 0;
 		do {
 			this->InjectReadMemoryElement(
@@ -841,48 +826,117 @@ void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPER
 		return;
 	}
 
-	// x86-64 AVX2/AVX-512 gathers have at most 16 lanes //TODO: check in the future
+	// x86-64 AVX2/AVX-512 gathers have at most 16 lanes; larger counts fall back cleanly
 	constexpr UINT32 kMaxGatherLanes = 16;
 	ADDRINT addrs[kMaxGatherLanes];
-#if LSB_DROPPING
-	uint8_t statuses[kMaxGatherLanes];
-#endif
+	const bool cacheAddrs = shouldInject && (numElements <= kMaxGatherLanes);
 
 	auto* const records    = this->m_records.get();
 	const auto indexer     = this->GetIndexingParams();
 	const size_t dirtySpan = highestEnd - lowest;
 
-	// Pass 1: process/revert all prior errors and cache lane addresses
+	// Pass 1: resolve dirty lanes (batching pending writes) and cache lane addresses once
+	if (__builtin_expect(!this->m_hasDirtyWrites, 1)) {
+		UINT32 i = 0;
+		do {
+			const ADDRINT addr = memOpInfo->ElementAddress(i);
+			if (cacheAddrs) {
+				addrs[i] = addr;
+			}
+			const size_t idx = indexer.GetIndex(addr);
+			if ((idx - lowest) < dirtySpan) {
+				if (__builtin_expect(records[idx].errorStatus != ErrorStatus::None, 0)) {
+					this->ReverseFaultyRead(idx, addr);
+					records[idx].errorStatus = ErrorStatus::None;
+				}
+			}
+		} while (++i < numElements);
+	} else {
+		ADDRINT pendingWriteAddrs[kMaxGatherLanes];
+		UINT32 pendingWriteCount = 0;
+
+		auto flushPendingWrites = [&]() {
+			if (pendingWriteCount == 0) {
+				return;
+			}
+			if (!this->m_faultInjector.TryConsumeFastSkip<ErrorCategory::Write>(pendingWriteCount)) {
+				#if LOG_FAULTS
+					auto* const writeErrByBit = this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write);
+				#endif
+				for (UINT32 k = 0; k < pendingWriteCount; ++k) {
+					this->m_faultInjector.InjectFault<ErrorCategory::Write>(
+						reinterpret_cast<uint8_t*>(pendingWriteAddrs[k]),
+						nullptr
+						IF_COMMA_LOGGING_FAULTS(writeErrByBit));
+				}
+			}
+			pendingWriteCount = 0;
+		};
+
+		UINT32 i = 0;
+		do {
+			const ADDRINT addr = memOpInfo->ElementAddress(i);
+			if (cacheAddrs) {
+				addrs[i] = addr;
+			}
+			const size_t idx = indexer.GetIndex(addr);
+			if ((idx - lowest) < dirtySpan) {
+				const uint8_t status = records[idx].errorStatus;
+				if (__builtin_expect(status != ErrorStatus::None, 0)) {
+					if (status == ErrorStatus::Write) {
+						records[idx].errorStatus = ErrorStatus::None;
+						pendingWriteAddrs[pendingWriteCount++] = addr;
+						if (__builtin_expect(pendingWriteCount == kMaxGatherLanes, 0)) {
+							flushPendingWrites();
+						}
+					} else {
+						this->ReverseFaultyRead(idx, addr);
+						records[idx].errorStatus = ErrorStatus::None;
+					}
+				}
+			}
+		} while (++i < numElements);
+
+		flushPendingWrites();
+	}
+
+	if (!shouldInject) {
+		return;
+	}
+
+	// O(1) read skip: avoids Pass 2 completely when no read fault hits
+	if (__builtin_expect(this->m_faultInjector.TryConsumeFastSkip<ErrorCategory::Read>(numElements), 1)) {
+		return;
+	}
+
+	// Pass 2 (rare fault hit, uninitialized stream, or LSB_DROPPING): reuse cached addresses
+	#if LSB_DROPPING
+		const bool hasLSBDropping = this->m_faultInjector.HasLSBDropping();
+	#endif
+	#if LOG_FAULTS
+		decltype(auto) errorCountsByBit = this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Read);
+	#endif
+
 	UINT32 i = 0;
-	do {
-		const ADDRINT addr = memOpInfo->ElementAddress(i);
-		addrs[i]           = addr;
-		const size_t idx   = indexer.GetIndex(addr);
-
-		#if LSB_DROPPING
-			uint8_t statusAfter = ErrorStatus::None;
-		#endif
-		if ((idx - lowest) < dirtySpan) {
-			#if LSB_DROPPING
-				statusAfter =
-			#endif
-				this->ProcessReadMemoryElement(records, idx, addr);
-		}
-		#if LSB_DROPPING
-			statuses[i] = statusAfter;
-		#endif
-	} while (++i < numElements);
-
-	// Pass 2: inject new read faults using cached addresses (no extra virtual calls)
-	i = 0;
-	do {
-		this->InjectReadMemoryElement(
-			addrs[i]
-			#if LSB_DROPPING
-				, statuses[i], hasLSBDropping
-			#endif
-			IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
-	} while (++i < numElements);
+	if (__builtin_expect(cacheAddrs, 1)) {
+		do {
+			this->InjectReadMemoryElement(
+				addrs[i]
+				#if LSB_DROPPING
+					, ErrorStatus::None, hasLSBDropping
+				#endif
+				IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+		} while (++i < numElements);
+	} else {
+		do {
+			this->InjectReadMemoryElement(
+				memOpInfo->ElementAddress(i)
+				#if LSB_DROPPING
+					, ErrorStatus::None, hasLSBDropping
+				#endif
+				IF_COMMA_LOGGING_FAULTS(errorCountsByBit));
+		} while (++i < numElements);
+	}
 }
 
 #if LSB_DROPPING
@@ -1059,3 +1113,189 @@ void ApproximateBufferArrayRecord::HandleMemoryReadScattered(IMULTI_ELEMENT_OPER
 		}
 	}
 #endif
+
+void ApproximateBufferArrayRecord::FlushPendingWritesInRange(
+	const size_t rangeStart,
+	const size_t rangeEnd,
+	const ADDRINT rangeBaseAddr,
+	const size_t dataSize)
+{
+	if (rangeStart >= rangeEnd) {
+		return;
+	}
+
+	auto* const records = this->m_records.get();
+	#if LOG_FAULTS
+		auto* const writeErrByBit = this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Write);
+	#endif
+
+	size_t pendingStart = 0;
+	size_t pendingLen   = 0;
+
+	auto flushWriteRun = [&]() {
+		if (pendingLen != 0) {
+			this->m_faultInjector.InjectFaultBatch<ErrorCategory::Write>(
+				reinterpret_cast<uint8_t*>(rangeBaseAddr + (pendingStart - rangeStart) * dataSize),
+				pendingLen,
+				dataSize,
+				nullptr
+				IF_COMMA_LOGGING_FAULTS(writeErrByBit));
+			pendingLen = 0;
+		}
+	};
+
+	auto appendWriteRun = [&](const size_t runStart, const size_t runLen) {
+		if (pendingLen == 0) {
+			pendingStart = runStart;
+			pendingLen   = runLen;
+		} else if (runStart == pendingStart + pendingLen) {
+			pendingLen += runLen;
+		} else {
+			flushWriteRun();
+			pendingStart = runStart;
+			pendingLen   = runLen;
+		}
+	};
+
+	if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
+		size_t i = rangeStart;
+
+		#if defined(__AVX2__)
+		const __m256i zero32  = _mm256_setzero_si256();
+		const __m256i write32 = _mm256_set1_epi8(static_cast<char>(ErrorStatus::Write));
+		for (; i + 32 <= rangeEnd; i += 32) {
+			const __m256i chunk   = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&records[i]));
+			const __m256i isWrite = _mm256_cmpeq_epi8(chunk, write32);
+			const uint32_t wmask  = static_cast<uint32_t>(_mm256_movemask_epi8(isWrite));
+			if (wmask == 0) {
+				continue;
+			}
+			if (__builtin_expect(wmask == 0xFFFFFFFFu, 1)) {
+				_mm256_storeu_si256(reinterpret_cast<__m256i*>(&records[i]), zero32);
+				appendWriteRun(i, 32);
+				continue;
+			}
+			// Clear ONLY Write bytes; preserve None, Read, and LSBDrop untouched
+			_mm256_storeu_si256(
+				reinterpret_cast<__m256i*>(&records[i]),
+				_mm256_andnot_si256(isWrite, chunk));
+			uint32_t w = wmask;
+			while (w != 0) {
+				const unsigned startBit = static_cast<unsigned>(__builtin_ctz(w));
+				const uint64_t shifted  = static_cast<uint64_t>(w) >> startBit;
+				const unsigned runLen   = static_cast<unsigned>(__builtin_ctzll(~shifted));
+				w &= ~static_cast<uint32_t>(((uint64_t{1} << runLen) - 1) << startBit);
+				appendWriteRun(i + startBit, runLen);
+			}
+		}
+		#endif
+
+		#if defined(__SSE2__)
+		const __m128i zero16  = _mm_setzero_si128();
+		const __m128i write16 = _mm_set1_epi8(static_cast<char>(ErrorStatus::Write));
+		for (; i + 16 <= rangeEnd; i += 16) {
+			const __m128i chunk   = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&records[i]));
+			const __m128i isWrite = _mm_cmpeq_epi8(chunk, write16);
+			const uint32_t wmask  = static_cast<uint32_t>(_mm_movemask_epi8(isWrite));
+			if (wmask == 0) {
+				continue;
+			}
+			if (__builtin_expect(wmask == 0xFFFFu, 1)) {
+				_mm_storeu_si128(reinterpret_cast<__m128i*>(&records[i]), zero16);
+				appendWriteRun(i, 16);
+				continue;
+			}
+			_mm_storeu_si128(
+				reinterpret_cast<__m128i*>(&records[i]),
+				_mm_andnot_si128(isWrite, chunk));
+			uint32_t w = wmask;
+			while (w != 0) {
+				const unsigned startBit = static_cast<unsigned>(__builtin_ctz(w));
+				const uint64_t shifted  = static_cast<uint64_t>(w) >> startBit;
+				const unsigned runLen   = static_cast<unsigned>(__builtin_ctzll(~shifted));
+				w &= ~static_cast<uint32_t>(((uint64_t{1} << runLen) - 1) << startBit);
+				appendWriteRun(i + startBit, runLen);
+			}
+		}
+		#endif
+
+		constexpr uint64_t kAllWrite8 = static_cast<uint64_t>(ErrorStatus::Write) * 0x0101010101010101ULL;
+		for (; i + 8 <= rangeEnd; i += 8) {
+			uint64_t word;
+			std::memcpy(&word, &records[i], sizeof(word));
+			if (word == 0) {
+				continue;
+			}
+			if (__builtin_expect(word == kAllWrite8, 1)) {
+				const uint64_t zero8 = 0;
+				std::memcpy(reinterpret_cast<uint8_t*>(&records[i]), &zero8, sizeof(zero8));
+				appendWriteRun(i, 8);
+				continue;
+			}
+			for (size_t k = 0; k < 8; ++k) {
+				if (records[i + k].errorStatus == ErrorStatus::Write) {
+					records[i + k].errorStatus = ErrorStatus::None;
+					appendWriteRun(i + k, 1);
+				}
+			}
+		}
+
+		for (; i < rangeEnd; ++i) {
+			if (records[i].errorStatus == ErrorStatus::Write) {
+				records[i].errorStatus = ErrorStatus::None;
+				appendWriteRun(i, 1);
+			}
+		}
+	} else {
+		for (size_t i = rangeStart; i < rangeEnd; ++i) {
+			if (records[i].errorStatus == ErrorStatus::Write) {
+				records[i].errorStatus = ErrorStatus::None;
+				appendWriteRun(i, 1);
+			}
+		}
+	}
+
+	flushWriteRun();
+}
+
+void ApproximateBufferArrayRecord::ClearReadFaultsInRange(
+	const size_t rangeStart,
+	const size_t rangeEnd,
+	const ADDRINT rangeBaseAddr,
+	const size_t dataSize)
+{
+	if (rangeStart >= rangeEnd) {
+		return;
+	}
+
+	auto* const records = this->m_records.get();
+	if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
+		size_t idx = rangeStart;
+		for (; idx + 8 <= rangeEnd; idx += 8) {
+			uint64_t word;
+			std::memcpy(&word, &records[idx], sizeof(word));
+			if (__builtin_expect(word != 0, 0)) {
+				for (size_t k = 0; k < 8; ++k) {
+					if (records[idx + k].errorStatus != ErrorStatus::None) {
+						this->ReverseFaultyRead(idx + k, rangeBaseAddr + (idx + k - rangeStart) * dataSize);
+						records[idx + k].errorStatus = ErrorStatus::None;
+					}
+				}
+			}
+		}
+		for (; idx < rangeEnd; ++idx) {
+			if (__builtin_expect(records[idx].errorStatus != ErrorStatus::None, 0)) {
+				this->ReverseFaultyRead(idx, rangeBaseAddr + (idx - rangeStart) * dataSize);
+				records[idx].errorStatus = ErrorStatus::None;
+			}
+		}
+	} else {
+		ADDRINT currentAddress = rangeBaseAddr;
+		for (size_t idx = rangeStart; idx < rangeEnd; ++idx, currentAddress += dataSize) {
+			if (__builtin_expect(records[idx].errorStatus != ErrorStatus::None, 0)) {
+				this->ReverseFaultyRead(idx, currentAddress);
+				records[idx].errorStatus = ErrorStatus::None;
+			}
+		}
+	}
+}

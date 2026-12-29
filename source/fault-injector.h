@@ -1,6 +1,10 @@
 #ifndef FAULT_INJECTOR_H
 #define FAULT_INJECTOR_H
 
+#if defined(__AVX2__) || defined(__SSE2__)
+	#include <immintrin.h>
+#endif
+
 class ApproximateBuffer;
 
 #include <random>
@@ -204,6 +208,29 @@ class CustomInjector : public FaultInjector {
 
 		explicit CustomInjector(const InjectionConfigurationReference& injectorCfg);
 
+		// O(1) fast-skip consumption for batch/scattered callers.
+		// Returns true iff 0 faults occur across all numElements (and !HasLSBDropping()).
+		template <size_t Cat>
+		[[gnu::always_inline]] inline bool TryConsumeFastSkip(const size_t numElements) noexcept {
+			static_assert(Cat < ErrorCategory::Size, "Invalid ErrorCategory");
+			SkipStream& s = this->m_streams[Cat];
+			#if MULTIPLE_BER_ELEMENT
+				if (__builtin_expect(s.fastSkipBudget >= numElements && numElements > 0, 1)) {
+					g_injectionCalls += numElements;
+					s.fastSkipBudget -= numElements;
+					return true;
+				}
+			#else
+				const uint64_t totalBits = static_cast<uint64_t>(numElements) * this->m_bitDepth;
+				if (__builtin_expect(s.fastSkipBudget != 0 && s.fastSkipBudget >= totalBits, 1)) {
+					g_injectionCalls += numElements;
+					s.fastSkipBudget -= totalBits;
+					return true;
+				}
+			#endif
+			return false;
+		}
+
 	protected:
 		// Compact per-ErrorCategory mutable countdown stream (zero cache lookup / zero eviction)
 		struct SkipStream {
@@ -273,6 +300,73 @@ class CustomInjector : public FaultInjector {
 				double negInvLogSurvival,
 				size_t countStart,
 				size_t bitDepth) noexcept;
+		#endif
+
+		#if LSB_DROPPING
+			static inline void MaskLSBDropElements(
+				uint8_t* const __restrict__ data,
+				const size_t numElements,
+				const size_t dataSize,
+				const uint8_t mask) noexcept
+			{
+				size_t i = 0;
+				if (dataSize == 1) {
+					#if defined(__AVX2__)
+					const __m256i vmask = _mm256_set1_epi8(static_cast<char>(mask));
+					for (; i + 32 <= numElements; i += 32) {
+						const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
+						_mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i), _mm256_and_si256(v, vmask));
+					}
+					#elif defined(__SSE2__)
+					const __m128i vmask = _mm_set1_epi8(static_cast<char>(mask));
+					for (; i + 16 <= numElements; i += 16) {
+						const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
+						_mm_storeu_si128(reinterpret_cast<__m128i*>(data + i), _mm_and_si128(v, vmask));
+					}
+					#endif
+					for (; i < numElements; ++i) {
+						data[i] &= mask;
+					}
+				} else if (dataSize == 2) {
+					#if defined(__AVX2__)
+					const __m256i vmask = _mm256_set1_epi16(static_cast<short>(0xFF00u | mask));
+					for (; i + 16 <= numElements; i += 16) {
+						const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i * 2));
+						_mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i * 2), _mm256_and_si256(v, vmask));
+					}
+					#elif defined(__SSE2__)
+					const __m128i vmask = _mm_set1_epi16(static_cast<short>(0xFF00u | mask));
+					for (; i + 8 <= numElements; i += 8) {
+						const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * 2));
+						_mm_storeu_si128(reinterpret_cast<__m128i*>(data + i * 2), _mm_and_si128(v, vmask));
+					}
+					#endif
+					for (; i < numElements; ++i) {
+						data[i * 2] &= mask;
+					}
+				} else if (dataSize == 4) {
+					#if defined(__AVX2__)
+					const __m256i vmask = _mm256_set1_epi32(static_cast<int>(0xFFFFFF00u | mask));
+					for (; i + 8 <= numElements; i += 8) {
+						const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i * 4));
+						_mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i * 4), _mm256_and_si256(v, vmask));
+					}
+					#elif defined(__SSE2__)
+					const __m128i vmask = _mm_set1_epi32(static_cast<int>(0xFFFFFF00u | mask));
+					for (; i + 4 <= numElements; i += 4) {
+						const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i * 4));
+						_mm_storeu_si128(reinterpret_cast<__m128i*>(data + i * 4), _mm_and_si128(v, vmask));
+					}
+					#endif
+					for (; i < numElements; ++i) {
+						data[i * 4] &= mask;
+					}
+				} else {
+					for (; i < numElements; ++i) {
+						data[i * dataSize] &= mask;
+					}
+				}
+			}
 		#endif
 
 		//------------------------------------------------------------------
