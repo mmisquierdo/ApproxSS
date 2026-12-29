@@ -35,12 +35,7 @@ InjectionConfigurationBase::InjectionConfigurationBase(
 std::array<bool, ErrorCategory::Size> InjectionConfigurationReference::ComputeInjectability() const noexcept {
 	std::array<bool, ErrorCategory::Size> injectable{};
 	for (size_t i = 0; i < ErrorCategory::Size; ++i) {
-#if ENABLE_PASSIVE_INJECTION
-		bool active = HasActiveBER(GetBer(i)) &&
-		              (i != ErrorCategory::Passive || GetBerCount(i) <= 1);
-#else
 		bool active = HasActiveBER(GetBer(i));
-#endif
 
 #if LSB_DROPPING
 		active = active || HasLSBDropping();
