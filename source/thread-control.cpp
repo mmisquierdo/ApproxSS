@@ -89,3 +89,24 @@ void ThreadControl::PrintStillActiveBuffers() const {
         }
     #endif
 }
+
+#if ENABLE_PASSIVE_INJECTION
+    size_t ThreadControl::HowManyPassiveBuffers() const noexcept {
+		return this->m_passiveBuffers.size();
+	}
+
+	bool ThreadControl::HasPassiveBuffer() const noexcept {
+		return !this->m_passiveBuffers.empty();
+	}
+
+	void ThreadControl::PrintStillPassiveBuffers() const {
+		for (const PassiveBufferEntry& entry : this->m_passiveBuffers) {
+			const BufferInterface* const buf = entry.buffer;
+			std::cout << "\tBuffer Id: " << buf->GetBufferId()
+			          << " [" << static_cast<size_t>(entry.range.Start())
+			          << "; " << static_cast<size_t>(entry.range.End()) << "]"
+			          << (buf->IsInActiveList() ? " (ActiveAndPassive)" : " (Passive)")
+			          << std::endl;
+		}
+	}
+#endif

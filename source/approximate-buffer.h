@@ -42,7 +42,6 @@ class ApproximateBuffer : public TrackingBuffer<false> {
 		virtual void InitializeRecordsAndBackups(const int64_t period);
 		virtual void GiveAwayRecordsAndBackups(const bool giveAway);
 
-		int64_t GetCurrentPassiveBerMarker() const;
 		bool GetShouldInject(const size_t errorCat, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread)) const;
 		size_t GetTotalNecessaryReadBackupSize() const;
 

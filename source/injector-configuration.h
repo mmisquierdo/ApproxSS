@@ -64,6 +64,12 @@ namespace InjectionSampling {
 	};
 
 	using InjectionPlan = BerPlan;
+
+	// Builds a BerPlan for ber[countStart .. bitDepth). Shared by config init and passive elapsedTime scaling.
+	BerPlan BuildBerPlan(const double* ber,
+	                     size_t bitDepth,
+	                     size_t countStart,
+	                     bool hasLSBDropping) noexcept;
 #else
 	struct UniformPlan {
 		double   ber               = 0.0;

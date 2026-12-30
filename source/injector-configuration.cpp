@@ -36,9 +36,14 @@ std::array<bool, ErrorCategory::Size> InjectionConfigurationReference::ComputeIn
 	std::array<bool, ErrorCategory::Size> injectable{};
 	for (size_t i = 0; i < ErrorCategory::Size; ++i) {
 		bool active = HasActiveBER(GetBer(i));
-
 #if LSB_DROPPING
+	#if ENABLE_PASSIVE_INJECTION
+		if (i != ErrorCategory::Passive) {
+			active = active || HasLSBDropping();
+		}
+	#else
 		active = active || HasLSBDropping();
+	#endif
 #endif
 		injectable[i] = active;
 	}
@@ -48,31 +53,73 @@ std::array<bool, ErrorCategory::Size> InjectionConfigurationReference::ComputeIn
 std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size>
 InjectionConfigurationReference::BuildPlans() const noexcept {
 	std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size> plans{};
-
-#if LSB_DROPPING
-	const bool   hasLSBDropping = HasLSBDropping();
-	const size_t countStart     = hasLSBDropping ? GetLSBDropped() : 0;
-#else
-	constexpr bool   hasLSBDropping = false;
-	constexpr size_t countStart     = 0;
-#endif
-
 	const size_t bitDepth = m_bitDepth;
 
 	for (size_t cat = 0; cat < ErrorCategory::Size; ++cat) {
+#if LSB_DROPPING
+		const bool catHasLSBDropping =
+	#if ENABLE_PASSIVE_INJECTION
+			(cat != ErrorCategory::Passive) && HasLSBDropping();
+	#else
+			HasLSBDropping();
+	#endif
+		const size_t countStart = catHasLSBDropping ? GetLSBDropped() : 0;
+#else
+		constexpr bool   catHasLSBDropping = false;
+		constexpr size_t countStart        = 0;
+#endif
+
 #if MULTIPLE_BER_ELEMENT
-		InjectionSampling::BerPlan& plan = plans[cat];
-		const double* const ber          = GetBer(cat);
-		plan.hasActiveBer                = HasActiveBER(ber);
+		plans[cat] = InjectionSampling::BuildBerPlan(GetBer(cat), bitDepth, countStart, catHasLSBDropping);
+#else
+		InjectionSampling::UniformPlan& plan = plans[cat];
+		const double ber                     = GetBer(cat);
+		plan.ber                             = ber;
+		plan.hasActiveBer                    = HasActiveBER(ber) && (ber > 0.0);
+
+		if (!plan.hasActiveBer || bitDepth == 0 || countStart >= bitDepth) {
+			plan.useGeometric = false;
+			plan.canFastBatch = false;
+		} else if (ber < 0.125) {
+			plan.useGeometric      = true;
+			plan.negInvLogSurvival = -1.0 / std::log1p(-ber);
+			plan.berThreshold      = 0;
+			plan.canFastBatch      = (!catHasLSBDropping && bitDepth <= 64);
+		} else if (ber < 1.0) {
+			plan.useGeometric      = false;
+			plan.negInvLogSurvival = 0.0;
+			plan.berThreshold      = static_cast<uint64_t>(ber * 0x1.0p64);
+			plan.canFastBatch      = false;
+		} else {
+			plan.useGeometric      = false;
+			plan.negInvLogSurvival = 0.0;
+			plan.berThreshold      = 0;
+			plan.canFastBatch      = false;
+		}
+#endif
+	}
+
+	return plans;
+}
+
+#if MULTIPLE_BER_ELEMENT
+	InjectionSampling::BerPlan InjectionSampling::BuildBerPlan(
+		const double* const ber,
+		const size_t bitDepth,
+		const size_t countStart,
+		const bool hasLSBDropping) noexcept
+	{
+		BerPlan plan{};
+		plan.hasActiveBer = (ber != nullptr);
 
 		if (!plan.hasActiveBer || bitDepth == 0 || countStart >= bitDepth || bitDepth > 64) {
-			plan.mode         = InjectionSampling::SkipMode::AllDeterministic;
+			plan.mode         = SkipMode::AllDeterministic;
 			plan.canFastBatch = false;
-			continue;
+			return plan;
 		}
 
-		double s1          = 0.0; // P(>=1 flip in [k, bitDepth))
-		double s2          = 0.0; // P(>=2 flips in [k, bitDepth))
+		double s1          = 0.0;
+		double s2          = 0.0;
 		double logSurvival = 0.0;
 
 		for (size_t k = bitDepth; k-- > countStart;) {
@@ -98,31 +145,28 @@ InjectionConfigurationReference::BuildPlans() const noexcept {
 		}
 
 		if (plan.activeRandomMask == 0) {
-			plan.mode         = InjectionSampling::SkipMode::AllDeterministic;
+			plan.mode         = SkipMode::AllDeterministic;
 			plan.canFastBatch = false;
 		} else if (s1 < 0.25 && logSurvival < 0.0) {
 			plan.mode              = (plan.alwaysFlipMask == 0)
-				? InjectionSampling::SkipMode::GeometricSkipNoAlways
-				: InjectionSampling::SkipMode::GeometricSkipWithAlways;
+				? SkipMode::GeometricSkipNoAlways
+				: SkipMode::GeometricSkipWithAlways;
 			plan.negInvLogSurvival = -1.0 / logSurvival;
-			plan.canFastBatch      = (!hasLSBDropping && plan.mode == InjectionSampling::SkipMode::GeometricSkipNoAlways);
+			plan.canFastBatch      = (!hasLSBDropping && plan.mode == SkipMode::GeometricSkipNoAlways);
 
 			const unsigned numActive = static_cast<unsigned>(__builtin_popcountll(plan.activeRandomMask));
 			if (numActive == 1) {
 				plan.singleActiveMask = plan.activeRandomMask;
 			} else {
-				// Exact Walker/Vose Alias Table over single-bit flips + multi-bit sentinel
 				const bool hasMulti    = (s2 > 0.0);
 				const size_t nOutcomes = static_cast<size_t>(numActive) + (hasMulti ? 1u : 0u);
 				size_t K = 2;
-				while (K < nOutcomes) {
-					K <<= 1;
-				}
+				while (K < nOutcomes) { K <<= 1; }
 				plan.aliasMask  = static_cast<uint32_t>(K - 1);
 				plan.aliasShift = static_cast<uint8_t>(__builtin_ctz(static_cast<unsigned>(K)));
 
-				double  probs[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
-				uint8_t bits[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
+				double  probs[BerPlan::kMaxAliasBuckets]{};
+				uint8_t bits[BerPlan::kMaxAliasBuckets]{};
 
 				const double survival = std::exp(logSurvival);
 				size_t idx = 0;
@@ -137,7 +181,7 @@ InjectionConfigurationReference::BuildPlans() const noexcept {
 				}
 				if (hasMulti) {
 					probs[idx] = s2 / s1;
-					bits[idx]  = InjectionSampling::BerPlan::kMultiBitSentinel;
+					bits[idx]  = BerPlan::kMultiBitSentinel;
 					++idx;
 				}
 				for (size_t j = idx; j < K; ++j) {
@@ -146,29 +190,24 @@ InjectionConfigurationReference::BuildPlans() const noexcept {
 				}
 
 				double sum = 0.0;
-				for (size_t j = 0; j < nOutcomes; ++j) {
-					sum += probs[j];
-				}
+				for (size_t j = 0; j < nOutcomes; ++j) { sum += probs[j]; }
 				const double scaleK = static_cast<double>(K) / sum;
 
-				double scaled[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
-				size_t smallStack[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
-				size_t largeStack[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
+				double scaled[BerPlan::kMaxAliasBuckets]{};
+				size_t smallStack[BerPlan::kMaxAliasBuckets]{};
+				size_t largeStack[BerPlan::kMaxAliasBuckets]{};
 				size_t smallTop = 0;
 				size_t largeTop = 0;
 
 				for (size_t j = 0; j < K; ++j) {
 					scaled[j] = probs[j] * scaleK;
-					if (scaled[j] < 1.0) {
-						smallStack[smallTop++] = j;
-					} else {
-						largeStack[largeTop++] = j;
-					}
+					if (scaled[j] < 1.0) { smallStack[smallTop++] = j; }
+					else                 { largeStack[largeTop++] = j; }
 				}
 
-				double  bProb[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
-				uint8_t bBitA[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
-				uint8_t bBitB[InjectionSampling::BerPlan::kMaxAliasBuckets]{};
+				double  bProb[BerPlan::kMaxAliasBuckets]{};
+				uint8_t bBitA[BerPlan::kMaxAliasBuckets]{};
+				uint8_t bBitB[BerPlan::kMaxAliasBuckets]{};
 
 				while (smallTop > 0 && largeTop > 0) {
 					const size_t l = smallStack[--smallTop];
@@ -177,24 +216,11 @@ InjectionConfigurationReference::BuildPlans() const noexcept {
 					bBitA[l]  = bits[l];
 					bBitB[l]  = bits[g];
 					scaled[g] = (scaled[g] + scaled[l]) - 1.0;
-					if (scaled[g] < 1.0) {
-						smallStack[smallTop++] = g;
-					} else {
-						largeStack[largeTop++] = g;
-					}
+					if (scaled[g] < 1.0) { smallStack[smallTop++] = g; }
+					else                 { largeStack[largeTop++] = g; }
 				}
-				while (largeTop > 0) {
-					const size_t g = largeStack[--largeTop];
-					bProb[g] = 1.0;
-					bBitA[g] = bits[g];
-					bBitB[g] = bits[g];
-				}
-				while (smallTop > 0) {
-					const size_t l = smallStack[--smallTop];
-					bProb[l] = 1.0;
-					bBitA[l] = bits[l];
-					bBitB[l] = bits[l];
-				}
+				while (largeTop > 0) { const size_t g = largeStack[--largeTop]; bProb[g] = 1.0; bBitA[g] = bits[g]; bBitB[g] = bits[g]; }
+				while (smallTop > 0) { const size_t l = smallStack[--smallTop]; bProb[l] = 1.0; bBitA[l] = bits[l]; bBitB[l] = bits[l]; }
 
 				const double probScale = std::ldexp(1.0, 64 - static_cast<int>(plan.aliasShift));
 				for (size_t j = 0; j < K; ++j) {
@@ -210,39 +236,13 @@ InjectionConfigurationReference::BuildPlans() const noexcept {
 				}
 			}
 		} else {
-			plan.mode         = InjectionSampling::SkipMode::DirectPerBit;
+			plan.mode         = SkipMode::DirectPerBit;
 			plan.canFastBatch = false;
 		}
-#else
-		InjectionSampling::UniformPlan& plan = plans[cat];
-		const double ber                     = GetBer(cat);
-		plan.ber                             = ber;
-		plan.hasActiveBer                    = HasActiveBER(ber) && (ber > 0.0);
 
-		if (!plan.hasActiveBer || bitDepth == 0 || countStart >= bitDepth) {
-			plan.useGeometric = false;
-			plan.canFastBatch = false;
-		} else if (ber < 0.125) {
-			plan.useGeometric      = true;
-			plan.negInvLogSurvival = -1.0 / std::log1p(-ber);
-			plan.berThreshold      = 0;
-			plan.canFastBatch      = (!hasLSBDropping && bitDepth <= 64);
-		} else if (ber < 1.0) {
-			plan.useGeometric      = false;
-			plan.negInvLogSurvival = 0.0;
-			plan.berThreshold      = static_cast<uint64_t>(ber * 0x1.0p64);
-			plan.canFastBatch      = false;
-		} else {
-			plan.useGeometric      = false;
-			plan.negInvLogSurvival = 0.0;
-			plan.berThreshold      = 0;
-			plan.canFastBatch      = false;
-		}
-#endif
+		return plan;
 	}
-
-	return plans;
-}
+#endif
 
 std::string InjectionConfigurationReference::BerToString(const std::unique_ptr<double[]>& ber) const {
 	if (!ber || m_bitDepth == 0) {

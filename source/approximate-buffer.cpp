@@ -46,10 +46,6 @@ void ApproximateBuffer::NextPeriod(const int64_t period) {
 	TrackingBuffer<false>::NextPeriod(period);
 }
 
-int64_t ApproximateBuffer::GetCurrentPassiveBerMarker() const {
-	return g_currentPeriod;
-}
-
 size_t ApproximateBuffer::GetTotalNecessaryReadBackupSize() const {
 	return this->GetNumberOfElements() * this->m_minimumReadBackupSize;
 }

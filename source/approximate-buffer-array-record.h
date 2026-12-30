@@ -291,6 +291,7 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 				size_t dataSize,
 				uint8_t lsbMask) noexcept;
 		#endif
+
 	public:
 		ApproximateBufferArrayRecord(const ADDRINT start_address, const ADDRINT end_address, const int64_t id, const int64_t creationPeriod, const size_t dataSizeInBytes,
 								const InjectionConfigurationReference& injectorCfg);
@@ -301,6 +302,8 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 		~ApproximateBufferArrayRecord();
 		
 		void BackupReadData(uint8_t* const data IF_COMMA_LSBDROPPED(const bool isLSBDrop = false)) override;
+		
+		void FlushActiveErrorsToMemory() override;
 
 		void ReactivateBuffer(const int64_t creationPeriod) override;
 		bool RetireBuffer(const bool giveAwayRecords) override;
@@ -320,6 +323,11 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 
 			void TryArmFastReadSkip(const bool isThreadInjectionEnabled) override final;
     		void TryArmFastReadSkipForRange(const bool isThreadInjectionEnabled, const ADDRINT accessStart, const uint32_t accessSize);
+		#endif
+
+		
+		#if ENABLE_PASSIVE_INJECTION
+			void ApplyPassiveTime(const uint64_t elapsedTime, const bool isPreciseTime, const bool isThreadInjectionEnabled) override final;
 		#endif
 	};
 

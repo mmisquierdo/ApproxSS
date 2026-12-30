@@ -54,14 +54,23 @@ namespace TargetInstrumentation {
 	static std::vector<MarkerRange> g_markerRanges; //likely not worth it to use std::map, too few ranges; also, appearantly not easily safe to try and use ApproxSS range as a whole
 
 	static const MarkerHook kMarkerHooks[] = {
-		{ "start_level",              (AFUNPTR)PintoolControl::start_level,              1 IF_COMMA_PIN_LOCKED(TRUE) },
-		{ "end_level",                (AFUNPTR)PintoolControl::end_level,                0 IF_COMMA_PIN_LOCKED(TRUE) },
-		{ "add_approx",               (AFUNPTR)PintoolControl::add_approx,               6 IF_COMMA_PIN_LOCKED(TRUE) },
-		{ "remove_approx",            (AFUNPTR)PintoolControl::remove_approx,            3 IF_COMMA_PIN_LOCKED(TRUE) },
-		{ "next_period",              (AFUNPTR)PintoolControl::next_period,              2 IF_COMMA_PIN_LOCKED(FALSE)},
-		{ "enable_global_injection",  (AFUNPTR)PintoolControl::enable_global_injection,  0 IF_COMMA_PIN_LOCKED(TRUE) },
-		{ "disable_global_injection", (AFUNPTR)PintoolControl::disable_global_injection, 0 IF_COMMA_PIN_LOCKED(TRUE) },
-	};
+        { "start_level",              (AFUNPTR)PintoolControl::start_level,              1 IF_COMMA_PIN_LOCKED(TRUE)  },
+        { "end_level",                (AFUNPTR)PintoolControl::end_level,                0 IF_COMMA_PIN_LOCKED(TRUE)  },
+        { "add_approx",               (AFUNPTR)PintoolControl::add_approx,               6 IF_COMMA_PIN_LOCKED(TRUE)  },
+        { "remove_approx",            (AFUNPTR)PintoolControl::remove_approx,            3 IF_COMMA_PIN_LOCKED(TRUE)  },
+        { "next_period",              (AFUNPTR)PintoolControl::next_period,              2 IF_COMMA_PIN_LOCKED(FALSE) },
+        { "enable_global_injection",  (AFUNPTR)PintoolControl::enable_global_injection,  0 IF_COMMA_PIN_LOCKED(TRUE)  },
+        { "disable_global_injection", (AFUNPTR)PintoolControl::disable_global_injection, 0 IF_COMMA_PIN_LOCKED(TRUE)  },
+    #if ENABLE_PASSIVE_INJECTION
+        { "mark_time",                (AFUNPTR)PintoolControl::mark_time,                2 IF_COMMA_PIN_LOCKED(TRUE)  },
+        { "promote_approx",           (AFUNPTR)PintoolControl::promote_approx,           3 IF_COMMA_PIN_LOCKED(TRUE)  },
+        { "demote_approx",            (AFUNPTR)PintoolControl::demote_approx,            3 IF_COMMA_PIN_LOCKED(TRUE)  },
+    #else
+        { "mark_time",                (AFUNPTR)PintoolControl::mark_time_disabled,       0 IF_COMMA_PIN_LOCKED(FALSE) },
+        { "promote_approx",           (AFUNPTR)PintoolControl::promote_approx_disabled,  0 IF_COMMA_PIN_LOCKED(FALSE) },
+        { "demote_approx",            (AFUNPTR)PintoolControl::demote_approx_disabled,   0 IF_COMMA_PIN_LOCKED(FALSE) },
+    #endif
+    };
 
     static VOID RecordMarkerRange(const RTN rtn
 	#if !PIN_LOCKED
@@ -140,18 +149,29 @@ namespace TargetInstrumentation {
 			return;
 		}
 
+		const std::string funcName = undecorated.substr(kMarkerNamespaceLen);
+
 		#if !PIN_LOCKED
 			MarkerVersionEffect versionEffect = MarkerVersionEffect::None;
 			if (!isPlt) {
-				const std::string funcNameTmp = undecorated.substr(kMarkerNamespaceLen);
-				if (funcNameTmp == "add_approx") {
+				if (funcName == "add_approx"
+					#if ENABLE_PASSIVE_INJECTION
+						|| funcName == "promote_approx"
+					#endif
+				) {
 					versionEffect = MarkerVersionEffect::ForceActive;
-				} else if (funcNameTmp == "remove_approx" ||
-				           funcNameTmp == "end_level"     ||
-				           funcNameTmp == "start_level"   ||
-				           funcNameTmp == "next_period") {
+				} else if (funcName == "remove_approx" ||
+				           funcName == "end_level"     ||
+				           funcName == "start_level"   ||
+				           funcName == "next_period"
+					#if ENABLE_PASSIVE_INJECTION
+						|| funcName == "demote_approx"
+					#endif
+				) {
 					versionEffect = MarkerVersionEffect::CheckInactive;
 				}
+				// mark_time (and disabled passive stubs when !ENABLE_PASSIVE_INJECTION)
+				// intentionally stay MarkerVersionEffect::None.
 			}
 			RecordMarkerRange(rtn, versionEffect);
 		#else
@@ -161,8 +181,6 @@ namespace TargetInstrumentation {
 		if (isPlt) {
 			return;
 		}
-
-		const std::string funcName = undecorated.substr(kMarkerNamespaceLen);
 
 		#if !PIN_LOCKED
 			const bool layersDisabled =
@@ -270,7 +288,7 @@ namespace TargetInstrumentation {
         #endif
     }
 
-VOID Trace(TRACE trace, VOID* v) {
+   VOID Trace(TRACE trace, VOID* v) {
 		const bool skipNonHeap     = g_skipNonHeapChecks;
 		const bool disableWritInst = g_disableALLWriteInstrumentation;
 		const bool countOverallMem = !g_disableOverallMemCount;
@@ -297,9 +315,27 @@ VOID Trace(TRACE trace, VOID* v) {
 		for (BBL bbl = TRACE_BblHead(trace); BBL_Valid(bbl); bbl = BBL_Next(bbl)) {
 			if (const MarkerRange* marker = FindMarkerRange(BBL_Address(bbl))) {
 			#if !PIN_LOCKED
-				if (marker->versionEffect == MarkerVersionEffect::ForceActive) {
-					if (traceVersion != VERSION_ACTIVE) {
-						BBL_SetTargetVersion(bbl, VERSION_ACTIVE);
+				if (marker->versionEffect == MarkerVersionEffect::ForceActive &&
+				    traceVersion == VERSION_INACTIVE) {
+					for (INS ins = BBL_InsHead(bbl); INS_Valid(ins); ins = INS_Next(ins)) {
+						if (INS_IsRet(ins)) {
+							if (INS_Address(ins) != marker->start) {
+								INS_InsertCall(
+									ins, IPOINT_BEFORE, (AFUNPTR)GetTargetVersion,
+									IARG_FAST_ANALYSIS_CALL,
+									IARG_CALL_ORDER, CALL_ORDER_FIRST,
+									IARG_RETURN_REGS, g_versionReg,
+									IARG_END);
+								INS_InsertVersionCase(
+									ins, g_versionReg, VERSION_ACTIVE, VERSION_ACTIVE,
+									IARG_CALL_ORDER, CALL_ORDER_LAST,
+									IARG_END);
+							} else {
+								// Single-instruction `ret` stub: cannot use INS_InsertVersionCase
+								// on marker->start without re-executing RTN_InsertCall.
+								BBL_SetTargetVersion(bbl, VERSION_ACTIVE);
+							}
+						}
 					}
 				} else if (marker->versionEffect == MarkerVersionEffect::CheckInactive &&
 				           traceVersion == VERSION_ACTIVE) {

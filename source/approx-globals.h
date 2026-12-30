@@ -42,6 +42,13 @@
     #endif
 #endif
 
+#if ENABLE_PASSIVE_INJECTION
+    struct PassiveBufferEntry {
+        EntryRange range;
+        BufferInterface* buffer;
+    };
+#endif
+
 // --- Extern Globals (Declarations Only) ---
 //extern std::vector<int64_t> g_levels;
 //extern int64_t g_sequenceHash;

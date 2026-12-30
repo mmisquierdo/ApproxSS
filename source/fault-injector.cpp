@@ -1010,6 +1010,258 @@ void CustomInjector::InjectFaultBatch( //TODO: REMOVE!
 	g_injectionCalls += numElements;
 }
 
+#if ENABLE_PASSIVE_INJECTION
+void CustomInjector::InjectPassiveBatch(
+	uint8_t* const __restrict__ data,
+	const size_t numElements,
+	const size_t dataSize,
+	const uint64_t elapsedTime
+	IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit))
+{
+	if (__builtin_expect(numElements == 0 || elapsedTime == 0, 0)) {
+		return;
+	}
+
+	const size_t bitDepth = this->m_bitDepth;
+	const auto& basePlan  = *this->m_streams[ErrorCategory::Passive].plan;
+	if (__builtin_expect(!basePlan.hasActiveBer || bitDepth == 0, 0)) {
+		return;
+	}
+
+	g_injectionCalls += numElements;
+
+#if MULTIPLE_BER_ELEMENT
+	// >64-bit rare fallback
+	if (__builtin_expect(bitDepth > 64, 0)) {
+		const double* const ber = this->GetBer(ErrorCategory::Passive);
+		const double dt         = static_cast<double>(elapsedTime);
+		std::vector<double> scaledBer(bitDepth);
+		for (size_t b = 0; b < bitDepth; ++b) {
+			const double p = ber[b];
+			scaledBer[b] = (p <= 0.0) ? 0.0
+			             : (p >= 1.0) ? 1.0
+			             : -std::expm1(dt * std::log1p(-p));
+		}
+		for (size_t elem = 0; elem < numElements; ++elem) {
+			uint8_t* const ptr = data + elem * dataSize;
+			for (size_t b = 0; b < bitDepth; ++b) {
+				const double p = scaledBer[b];
+				if (p > 0.0 && (p >= 1.0 || CustomInjector::fastRng.NextDouble01() < p)) {
+					ptr[b >> 3] ^= static_cast<uint8_t>(1u << (b & 7u));
+					#if LOG_FAULTS
+						++injectedByBit[b];
+					#endif
+				}
+			}
+		}
+		return;
+	}
+
+	const BerPlan* activePlan = &basePlan;
+	if (elapsedTime != 1) {
+		if (this->m_cachedPassiveElapsedTime != elapsedTime) {
+			const double* const ber = this->GetBer(ErrorCategory::Passive);
+			const double dt         = static_cast<double>(elapsedTime);
+			double scaledBer[64]{};
+			for (size_t b = 0; b < bitDepth; ++b) {
+				const double p = ber[b];
+				scaledBer[b] = (p <= 0.0) ? 0.0
+				             : (p >= 1.0) ? 1.0
+				             : -std::expm1(dt * std::log1p(-p));
+			}
+			this->m_cachedPassivePlan        = InjectionSampling::BuildBerPlan(scaledBer, bitDepth, 0, false);
+			this->m_cachedPassiveElapsedTime = elapsedTime;
+		}
+		activePlan = &this->m_cachedPassivePlan;
+	}
+
+	const BerPlan& plan = *activePlan;
+
+	if (__builtin_expect(plan.mode == SkipMode::GeometricSkipNoAlways, 1)) {
+		const uint64_t firstSkip = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+		if (__builtin_expect(firstSkip >= numElements, 1)) {
+			return;
+		}
+		size_t elem = static_cast<size_t>(firstSkip);
+		while (elem < numElements) {
+			const uint64_t flipMask = CustomInjector::SampleConditionalBits(plan);
+			CustomInjector::ApplyFlipMask(
+				data + elem * dataSize, bitDepth, flipMask, nullptr
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
+
+			const uint64_t skip    = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+			const size_t remaining = numElements - elem - 1;
+			if (__builtin_expect(skip >= remaining, 1)) {
+				return;
+			}
+			elem += 1 + static_cast<size_t>(skip);
+		}
+		return;
+	}
+
+	if (plan.mode == SkipMode::AllDeterministic) {
+		if (plan.alwaysFlipMask == 0) {
+			return;
+		}
+		for (size_t elem = 0; elem < numElements; ++elem) {
+			CustomInjector::ApplyFlipMask(
+				data + elem * dataSize, bitDepth, plan.alwaysFlipMask, nullptr
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
+		return;
+	}
+
+	if (plan.mode == SkipMode::GeometricSkipWithAlways) {
+		uint64_t nextRandSkip = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+		for (size_t elem = 0; elem < numElements; ++elem) {
+			uint64_t flipMask = plan.alwaysFlipMask;
+			if (nextRandSkip == 0) {
+				flipMask    |= CustomInjector::SampleConditionalBits(plan);
+				nextRandSkip = CustomInjector::DrawGeometricSkipPos(plan.negInvLogSurvival);
+			} else {
+				--nextRandSkip;
+			}
+			CustomInjector::ApplyFlipMask(
+				data + elem * dataSize, bitDepth, flipMask, nullptr
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
+		return;
+	}
+
+	// SkipMode::DirectPerBit
+	for (size_t elem = 0; elem < numElements; ++elem) {
+		uint64_t flipMask  = plan.alwaysFlipMask;
+		uint64_t remaining = plan.activeRandomMask;
+		while (remaining != 0) {
+			const unsigned bit = static_cast<unsigned>(__builtin_ctzll(remaining));
+			remaining &= (remaining - 1);
+			if (CustomInjector::fastRng.NextDouble01() < plan.berValues[bit]) {
+				flipMask |= (uint64_t{1} << bit);
+			}
+		}
+		if (flipMask != 0) {
+			CustomInjector::ApplyFlipMask(
+				data + elem * dataSize, bitDepth, flipMask, nullptr
+				IF_COMMA_LOGGING_FAULTS(injectedByBit));
+		}
+	}
+#else
+	const double ber = basePlan.ber;
+	double logSurvivalDt = 0.0;
+	double pDt           = 1.0;
+
+	if (ber < 1.0) {
+		logSurvivalDt = static_cast<double>(elapsedTime) * std::log1p(-ber);
+		pDt           = -std::expm1(logSurvivalDt);
+	}
+
+	if (__builtin_expect(pDt < 0.125 && logSurvivalDt < 0.0, 1)) {
+		const double negInvLogSurvivalDt = -1.0 / logSurvivalDt;
+		const uint64_t totalBits         = static_cast<uint64_t>(numElements) * bitDepth;
+		const uint64_t firstSkip         = CustomInjector::DrawGeometricSkipPos(negInvLogSurvivalDt);
+		if (__builtin_expect(firstSkip >= totalBits, 1)) {
+			return;
+		}
+
+		if (__builtin_expect(bitDepth <= 64, 1)) {
+			size_t elem        = static_cast<size_t>(this->DivByBitDepth(firstSkip));
+			uint64_t bitOffset = (this->m_bitDepthShift != 0xFFu)
+				? (firstSkip & (bitDepth - 1))
+				: (firstSkip % bitDepth);
+
+			while (true) {
+				const uint64_t flipMask = CustomInjector::SampleUniformHits(
+					bitOffset, negInvLogSurvivalDt, 0, bitDepth);
+				CustomInjector::ApplyFlipMask(
+					data + elem * dataSize, bitDepth, flipMask, nullptr
+					IF_COMMA_LOGGING_FAULTS(injectedByBit));
+
+				const uint64_t remainingBits = static_cast<uint64_t>(numElements - elem - 1) * bitDepth;
+				if (__builtin_expect(bitOffset >= remainingBits, 1)) {
+					return;
+				}
+				elem += 1 + static_cast<size_t>(this->DivByBitDepth(bitOffset));
+				bitOffset = (this->m_bitDepthShift != 0xFFu)
+					? (bitOffset & (bitDepth - 1))
+					: (bitOffset % bitDepth);
+			}
+		} else {
+			uint64_t globalBit = firstSkip;
+			while (globalBit < totalBits) {
+				const size_t elem = static_cast<size_t>(globalBit / bitDepth);
+				const size_t bit  = static_cast<size_t>(globalBit % bitDepth);
+				data[elem * dataSize + (bit >> 3)] ^= static_cast<uint8_t>(1u << (bit & 7u));
+				#if LOG_FAULTS
+					++injectedByBit[bit];
+				#endif
+				const uint64_t skip = CustomInjector::DrawGeometricSkipPos(negInvLogSurvivalDt);
+				const uint64_t rem  = totalBits - globalBit - 1;
+				if (skip >= rem) {
+					return;
+				}
+				globalBit += 1 + skip;
+			}
+		}
+		return;
+	}
+
+	if (pDt >= 1.0) {
+		if (bitDepth <= 64) {
+			const uint64_t allMask = (bitDepth == 64) ? ~uint64_t{0} : ((uint64_t{1} << bitDepth) - 1);
+			for (size_t elem = 0; elem < numElements; ++elem) {
+				CustomInjector::ApplyFlipMask(
+					data + elem * dataSize, bitDepth, allMask, nullptr
+					IF_COMMA_LOGGING_FAULTS(injectedByBit));
+			}
+		} else {
+			for (size_t elem = 0; elem < numElements; ++elem) {
+				uint8_t* const ptr = data + elem * dataSize;
+				for (size_t b = 0; b < bitDepth; ++b) {
+					ptr[b >> 3] ^= static_cast<uint8_t>(1u << (b & 7u));
+					#if LOG_FAULTS
+						++injectedByBit[b];
+					#endif
+				}
+			}
+		}
+		return;
+	}
+
+	// High BER direct loop (0.125 <= pDt < 1.0)
+	const uint64_t thresh = static_cast<uint64_t>(pDt * 0x1.0p64);
+	FastRng64 rng         = CustomInjector::fastRng;
+	if (bitDepth <= 64) {
+		for (size_t elem = 0; elem < numElements; ++elem) {
+			uint64_t flipMask = 0;
+			for (size_t b = 0; b < bitDepth; ++b) {
+				if (rng.Next() < thresh) {
+					flipMask |= (uint64_t{1} << b);
+				}
+			}
+			if (flipMask != 0) {
+				CustomInjector::ApplyFlipMask(
+					data + elem * dataSize, bitDepth, flipMask, nullptr
+					IF_COMMA_LOGGING_FAULTS(injectedByBit));
+			}
+		}
+	} else {
+		for (size_t elem = 0; elem < numElements; ++elem) {
+			uint8_t* const ptr = data + elem * dataSize;
+			for (size_t b = 0; b < bitDepth; ++b) {
+				if (rng.Next() < thresh) {
+					ptr[b >> 3] ^= static_cast<uint8_t>(1u << (b & 7u));
+					#if LOG_FAULTS
+						++injectedByBit[b];
+					#endif
+				}
+			}
+		}
+	}
+	CustomInjector::fastRng = rng;
+#endif
+}
+#endif
+
 
 GranularFaultInjector::GranularFaultInjector(const InjectionConfigurationReference& injectorCfg) : FaultInjector(injectorCfg) {
 	this->m_instanceDistribution = std::uniform_int_distribution<size_t>(0, this->GetBitDepth() - 1);

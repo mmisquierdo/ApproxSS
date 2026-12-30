@@ -110,6 +110,22 @@ class CustomInjector : public FaultInjector {
 			}
 		};
 
+#if ENABLE_PASSIVE_INJECTION
+	protected:
+		#if MULTIPLE_BER_ELEMENT
+			uint64_t m_cachedPassiveElapsedTime = 0;
+			InjectionSampling::BerPlan  m_cachedPassivePlan{};
+		#endif
+
+	public:
+		void InjectPassiveBatch(
+			uint8_t* const __restrict__ data,
+			size_t numElements,
+			size_t dataSize,
+			uint64_t elapsedTime
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ injectedByBit));
+#endif
+
 		struct FastRng64 {
 			uint64_t s[4]{
 				0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL,

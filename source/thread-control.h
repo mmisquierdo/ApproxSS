@@ -23,6 +23,14 @@ class ThreadControl {
         bool IsPresent(const ADDRINT address) const;
         uint64_t HowManyActiveBuffers() const;
         void PrintStillActiveBuffers() const;
+
+        #if ENABLE_PASSIVE_INJECTION
+            std::vector<PassiveBufferEntry> m_passiveBuffers;
+
+            size_t HowManyPassiveBuffers() const noexcept;
+            bool HasPassiveBuffer() const noexcept;
+            void PrintStillPassiveBuffers() const;
+        #endif
 };
 
 typedef std::map<THREADID, std::unique_ptr<ThreadControl>> ThreadControlMap;

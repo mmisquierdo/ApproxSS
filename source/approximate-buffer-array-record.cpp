@@ -77,137 +77,168 @@ void ApproximateBufferArrayRecord::GiveAwayRecordsAndBackups(const bool giveAway
 	}
 }
 
-//WAS LOCKED
-bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
-	if (this->m_isActive >= 1) {
-		this->m_isActive--;
+void ApproximateBufferArrayRecord::FlushActiveErrorsToMemory() {
+	const size_t lowest     = this->m_lowestInjectedElement;
+	const size_t highestEnd = this->m_highestInjectedElement;
 
-		if (this->m_isActive == 0) {
-			const size_t lowest     = this->m_lowestInjectedElement;
-			const size_t highestEnd = this->m_highestInjectedElement;
+	if (lowest < highestEnd) {
+		auto* const records    = this->m_records.get();
+		const size_t dataSize  = this->m_dataSizeInBytes;
+		const ADDRINT baseAddr = this->initial();
 
-			if (lowest < highestEnd) {
-				auto* const records    = this->m_records.get();
-				const size_t dataSize  = this->m_dataSizeInBytes;
-				const ADDRINT baseAddr = this->initial();
-
-				// Pass 1: Drain all pending ErrorStatus::Write runs (leaves Read/LSBDrop untouched)
-				if (__builtin_expect(this->m_hasDirtyWrites, 0)) {
-					if (__builtin_expect(!this->m_dirtyWriteListOverflow, 1)) {
-						for (const DirtySpan& span : this->m_dirtyWriteSpans) {
-							this->FlushPendingWritesInRange(
-								span.start,
-								static_cast<size_t>(span.start) + span.len,
-								baseAddr + static_cast<size_t>(span.start) * dataSize,
-								dataSize);
-						}
-					} else {
-						this->FlushPendingWritesInRange(
-							lowest, highestEnd, baseAddr + lowest * dataSize, dataSize);
-					}
+		// Pass 1: Drain all pending ErrorStatus::Write runs (leaves Read/LSBDrop untouched)
+		if (__builtin_expect(this->m_hasDirtyWrites, 0)) {
+			if (__builtin_expect(!this->m_dirtyWriteListOverflow, 1)) {
+				for (const DirtySpan& span : this->m_dirtyWriteSpans) {
+					this->FlushPendingWritesInRange(
+						span.start,
+						static_cast<size_t>(span.start) + span.len,
+						baseAddr + static_cast<size_t>(span.start) * dataSize,
+						dataSize);
 				}
+			} else {
+				this->FlushPendingWritesInRange(
+					lowest, highestEnd, baseAddr + lowest * dataSize, dataSize);
+			}
+		}
 
-				// Pass 2: Restore all remaining Read/LSBDrop faults (all Write bytes are now None)
-				if (__builtin_expect(!this->m_dirtyListOverflow, 1)) {
-					if (!this->m_dirtySpans.empty()) {
-						if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
-							this->m_restoreSpansKernel(
-								this->m_dirtySpans,
-								reinterpret_cast<uint8_t*>(baseAddr),
-								this->m_readBackups.get(),
-								reinterpret_cast<uint8_t*>(records),
-								dataSize,
-								this->m_minimumReadBackupSize);
-						} else {
-							for (const DirtySpan& span : this->m_dirtySpans) {
-								const size_t end = static_cast<size_t>(span.start) + span.len;
-								for (size_t i = span.start; i < end; ++i) {
-									if (records[i].errorStatus != ErrorStatus::None) {
-										this->ReverseFaultyRead(i, baseAddr + i * dataSize);
-										records[i].errorStatus = ErrorStatus::None;
-									}
-								}
-							}
-						}
-					}
+		// Pass 2: Restore all remaining Read/LSBDrop faults (all Write bytes are now None)
+		if (__builtin_expect(!this->m_dirtyListOverflow, 1)) {
+			if (!this->m_dirtySpans.empty()) {
+				if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
+					this->m_restoreSpansKernel(
+						this->m_dirtySpans,
+						reinterpret_cast<uint8_t*>(baseAddr),
+						this->m_readBackups.get(),
+						reinterpret_cast<uint8_t*>(records),
+						dataSize,
+						this->m_minimumReadBackupSize);
 				} else {
-					if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
-						size_t i = lowest;
-
-						#if defined(__AVX2__)
-						const __m256i zero = _mm256_setzero_si256();
-						for (; i + 32 <= highestEnd; i += 32) {
-							const __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&records[i]));
-							uint32_t nonZeroMask = ~static_cast<uint32_t>(
-								_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, zero)));
-							while (nonZeroMask != 0) {
-								const size_t elem = i + static_cast<unsigned>(__builtin_ctz(nonZeroMask));
-								this->ReverseFaultyRead(elem, baseAddr + elem * dataSize);
-								records[elem].errorStatus = ErrorStatus::None;
-								nonZeroMask &= (nonZeroMask - 1);
-							}
-						}
-						#elif defined(__SSE2__)
-						const __m128i zero = _mm_setzero_si128();
-						for (; i + 16 <= highestEnd; i += 16) {
-							const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&records[i]));
-							uint32_t nonZeroMask = static_cast<uint32_t>(
-								_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, zero))) ^ 0xFFFFu;
-							while (nonZeroMask != 0) {
-								const size_t elem = i + static_cast<unsigned>(__builtin_ctz(nonZeroMask));
-								this->ReverseFaultyRead(elem, baseAddr + elem * dataSize);
-								records[elem].errorStatus = ErrorStatus::None;
-								nonZeroMask &= (nonZeroMask - 1);
-							}
-						}
-						#else
-						for (; i + 8 <= highestEnd; i += 8) {
-							uint64_t word;
-							std::memcpy(&word, &records[i], sizeof(word));
-							if (word == 0) { continue; }
-							for (size_t k = 0; k < 8; ++k) {
-								if (records[i + k].errorStatus != ErrorStatus::None) {
-									this->ReverseFaultyRead(i + k, baseAddr + (i + k) * dataSize);
-									records[i + k].errorStatus = ErrorStatus::None;
-								}
-							}
-						}
-						#endif
-
-						for (; i < highestEnd; ++i) {
+					for (const DirtySpan& span : this->m_dirtySpans) {
+						const size_t end = static_cast<size_t>(span.start) + span.len;
+						for (size_t i = span.start; i < end; ++i) {
 							if (records[i].errorStatus != ErrorStatus::None) {
 								this->ReverseFaultyRead(i, baseAddr + i * dataSize);
-								records[i].errorStatus = ErrorStatus::None;
-							}
-						}
-					} else {
-						ADDRINT address = baseAddr + lowest * dataSize;
-						for (size_t i = lowest; i < highestEnd; ++i, address += dataSize) {
-							if (records[i].errorStatus != ErrorStatus::None) {
-								this->ReverseFaultyRead(i, address);
 								records[i].errorStatus = ErrorStatus::None;
 							}
 						}
 					}
 				}
 			}
-
-			this->m_dirtySpans.clear();
-			this->m_dirtyWriteSpans.clear();
-			this->m_dirtyListOverflow      = false;
-			this->m_dirtyWriteListOverflow = false;
-			this->m_hasDirtyWrites         = false;
-
-			this->GiveAwayRecordsAndBackups(giveAwayRecords);
-
-			return true;
 		} else {
-			return false;
+			if constexpr (sizeof(InjectionRecord) == 1 && ErrorStatus::None == 0) {
+				size_t i = lowest;
+
+				#if defined(__AVX2__)
+				const __m256i zero = _mm256_setzero_si256();
+				for (; i + 32 <= highestEnd; i += 32) {
+					const __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&records[i]));
+					uint32_t nonZeroMask = ~static_cast<uint32_t>(
+						_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, zero)));
+					while (nonZeroMask != 0) {
+						const size_t elem = i + static_cast<unsigned>(__builtin_ctz(nonZeroMask));
+						this->ReverseFaultyRead(elem, baseAddr + elem * dataSize);
+						records[elem].errorStatus = ErrorStatus::None;
+						nonZeroMask &= (nonZeroMask - 1);
+					}
+				}
+				#elif defined(__SSE2__)
+				const __m128i zero = _mm_setzero_si128();
+				for (; i + 16 <= highestEnd; i += 16) {
+					const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&records[i]));
+					uint32_t nonZeroMask = static_cast<uint32_t>(
+						_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, zero))) ^ 0xFFFFu;
+					while (nonZeroMask != 0) {
+						const size_t elem = i + static_cast<unsigned>(__builtin_ctz(nonZeroMask));
+						this->ReverseFaultyRead(elem, baseAddr + elem * dataSize);
+						records[elem].errorStatus = ErrorStatus::None;
+						nonZeroMask &= (nonZeroMask - 1);
+					}
+				}
+				#else
+				for (; i + 8 <= highestEnd; i += 8) {
+					uint64_t word;
+					std::memcpy(&word, &records[i], sizeof(word));
+					if (word == 0) { continue; }
+					for (size_t k = 0; k < 8; ++k) {
+						if (records[i + k].errorStatus != ErrorStatus::None) {
+							this->ReverseFaultyRead(i + k, baseAddr + (i + k) * dataSize);
+							records[i + k].errorStatus = ErrorStatus::None;
+						}
+					}
+				}
+				#endif
+
+				for (; i < highestEnd; ++i) {
+					if (records[i].errorStatus != ErrorStatus::None) {
+						this->ReverseFaultyRead(i, baseAddr + i * dataSize);
+						records[i].errorStatus = ErrorStatus::None;
+					}
+				}
+			} else {
+				ADDRINT address = baseAddr + lowest * dataSize;
+				for (size_t i = lowest; i < highestEnd; ++i, address += dataSize) {
+					if (records[i].errorStatus != ErrorStatus::None) {
+						this->ReverseFaultyRead(i, address);
+						records[i].errorStatus = ErrorStatus::None;
+					}
+				}
+			}
 		}
-	} else {
-		return true;
 	}
+
+	this->m_lowestInjectedElement  = this->m_numElements;
+	this->m_highestInjectedElement = 0;
+	this->m_dirtySpans.clear();
+	this->m_dirtyWriteSpans.clear();
+	this->m_dirtyListOverflow      = false;
+	this->m_dirtyWriteListOverflow = false;
+	this->m_hasDirtyWrites         = false;
 }
+
+//WAS LOCKED
+bool ApproximateBufferArrayRecord::RetireBuffer(const bool giveAwayRecords) {
+	if (this->m_isActive >= 1) {
+		this->m_isActive--;
+		if (this->m_isActive == 0) {
+			this->FlushActiveErrorsToMemory();
+			this->GiveAwayRecordsAndBackups(giveAwayRecords);
+			return true;
+		}
+		return false;
+	}
+	return true;
+}
+
+#if ENABLE_PASSIVE_INJECTION
+void ApproximateBufferArrayRecord::ApplyPassiveTime(
+	const uint64_t elapsedTime,
+	const bool isPreciseTime,
+	const bool isThreadInjectionEnabled)
+{
+	if (__builtin_expect(elapsedTime == 0, 0)) {
+		return;
+	}
+
+	const bool isApproximateInterval = !isPreciseTime && isThreadInjectionEnabled;
+	this->m_periodLog.IncreasePassiveTime(isApproximateInterval IF_COMMA_PIN_LOCKED(true), elapsedTime);
+
+	if (!isApproximateInterval || !this->m_faultInjector.isInjectable(ErrorCategory::Passive)) {
+		return;
+	}
+
+	// 1. Commit pending permanent write faults and restore temporary read/LSB-drop backups
+	this->FlushActiveErrorsToMemory();
+
+	// 2. Apply permanent non-LSB-dropped passive errors directly to memory
+	this->m_faultInjector.InjectPassiveBatch(
+		reinterpret_cast<uint8_t*>(this->initial()),
+		this->m_numElements,
+		this->m_dataSizeInBytes,
+		elapsedTime
+		IF_COMMA_LOGGING_FAULTS(this->m_periodLog.GetErrorCountsByBit(ErrorCategory::Passive)));
+}
+#endif
 
 //WAS LOCKED
 void ApproximateBufferArrayRecord::ReactivateBuffer(const int64_t period) {

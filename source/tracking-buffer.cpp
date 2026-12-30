@@ -91,7 +91,13 @@ void TrackingBuffer<isPrecise>::WriteLogHeaderToFile(std::ofstream& outputLog, c
 }
 
 template <bool isPrecise>
-void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size>& totalTargetAccessesBytes, std::array<uint64_t, ErrorCategory::Size>& totalTargetInjections, const std::string& basePadding) const {
+void TrackingBuffer<isPrecise>::WriteAccessLogToFile(
+	std::ofstream& outputLog,
+	std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size>& totalTargetAccessesBytes
+	IF_COMMA_PASSIVE_INJECTION(std::array<uint64_t, AccessPrecision::Size>& totalTargetPassiveTime),
+	std::array<uint64_t, ErrorCategory::Size>& totalTargetInjections,
+	const std::string& basePadding) const
+{
 	const std::string padding = basePadding + '\t';
 	const size_t bitDepth     = this->GetBitDepth();
 
@@ -102,6 +108,10 @@ void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, s
 	std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size> bufferAccessedBytes;
 	std::fill_n(&(bufferAccessedBytes[0][0]), AccessPrecision::Size * AccessTypes::Size, 0);
 
+	#if ENABLE_PASSIVE_INJECTION
+		std::array<uint64_t, AccessPrecision::Size> bufferPassiveTime{};
+	#endif
+
 	const InjectionConfigurationReference& referenceConfiguration = this->GetInjectionConfigurationReference();
 
 	bool emittedLive = false;
@@ -111,22 +121,42 @@ void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, s
 			if (this->m_periodLog.m_period == periodKey) {
 				PeriodLog<isPrecise> merged(bufLog, bitDepth);
 				merged.MergeFrom(this->m_periodLog, bitDepth);
-				merged.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+				merged.WriteAccessLogToFile(
+					outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes
+					IF_COMMA_PASSIVE_INJECTION(bufferPassiveTime),
+					totalTargetInjections, referenceConfiguration, padding);
 				emittedLive = true;
 				continue;
 			}
-			this->m_periodLog.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+			this->m_periodLog.WriteAccessLogToFile(
+				outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes
+				IF_COMMA_PASSIVE_INJECTION(bufferPassiveTime),
+				totalTargetInjections, referenceConfiguration, padding);
 			emittedLive = true;
 		}
 		++activePeriodsCount;
-		bufLog.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+		bufLog.WriteAccessLogToFile(
+			outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes
+			IF_COMMA_PASSIVE_INJECTION(bufferPassiveTime),
+			totalTargetInjections, referenceConfiguration, padding);
 	}
 	if (!emittedLive) {
 		++activePeriodsCount;
-		this->m_periodLog.WriteAccessLogToFile(outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes, totalTargetInjections, referenceConfiguration, padding);
+		this->m_periodLog.WriteAccessLogToFile(
+			outputLog, bitDepth, this->m_dataSizeInBytes, bufferAccessedBytes
+			IF_COMMA_PASSIVE_INJECTION(bufferPassiveTime),
+			totalTargetInjections, referenceConfiguration, padding);
 	}
 
-	if (!IsAccessBufferCountVirgin(bufferAccessedBytes)) {
+	#if ENABLE_PASSIVE_INJECTION
+		const bool hasPassiveTime =
+			(bufferPassiveTime[AccessPrecision::Precise] != 0) ||
+			(bufferPassiveTime[AccessPrecision::Approximate] != 0);
+	#else
+		constexpr bool hasPassiveTime = false;
+	#endif
+
+	if (!IsAccessBufferCountVirgin(bufferAccessedBytes) || hasPassiveTime) {
 		outputLog << padding << "Totals {" << std::endl;
 		for (size_t i = 0; i < AccessPrecision::Size; ++i) {
 			for (size_t j = 0; j < AccessTypes::Size; ++j) {
@@ -136,6 +166,15 @@ void TrackingBuffer<isPrecise>::WriteAccessLogToFile(std::ofstream& outputLog, s
 				}
 			}
 		}
+		#if ENABLE_PASSIVE_INJECTION
+			for (size_t i = 0; i < AccessPrecision::Size; ++i) {
+				if (bufferPassiveTime[i] != 0) {
+					outputLog << padding << "\t" << AccessPrecisionNames[i]
+					          << " Passive Time: " << bufferPassiveTime[i] << std::endl;
+					totalTargetPassiveTime[i] += bufferPassiveTime[i];
+				}
+			}
+		#endif
 		outputLog << padding << "}\n" << std::endl;
 	}
 

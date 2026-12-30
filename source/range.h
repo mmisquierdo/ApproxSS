@@ -261,7 +261,7 @@ public:
 	}
 };
 
-#if VECTOR_LOOKUP
+#if VECTOR_LOOKUP || ENABLE_PASSIVE_INJECTION
 	class EntryRange {
 		ADDRINT m_start;
 		ADDRINT m_span;

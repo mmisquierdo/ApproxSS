@@ -48,6 +48,8 @@ namespace PintoolOutput {
 		std::cout << "\tFault Injector: " <<
 		#if GRANULAR_FAULT_INJECTOR
 			"Granular"
+		#elif CUSTOM_FAULT_INJECTOR
+			"Custom"
 		#else
 			"Default"
 		#endif
@@ -71,7 +73,7 @@ namespace PintoolOutput {
 		std::cout << std::string(50, '#') << std::endl;
 	}
 
-	void DeleteDataEstructures() { 
+	void DeleteDataEstructures() {
 		#if PIN_LOCKED
 			PintoolControl::threadControlMap.clear();
 		#endif
@@ -97,7 +99,7 @@ namespace PintoolOutput {
 				outputFilename += PintoolOutput::GenerateTimeDependentFileName(suffix);
 			}
 		}
-		
+
 		outputFile.open(outputFilename, std::ofstream::trunc);
 
 		if (!outputFile) {
@@ -135,16 +137,24 @@ namespace PintoolOutput {
 
 	VOID WriteAccessLog() {
 		PintoolOutput::accessLog << "Total Injection Calls: " << g_injectionCalls << std::endl;
-		
+
 		std::array<uint64_t, ErrorCategory::Size> totalTargetInjections;
 		std::fill_n(totalTargetInjections.data(), ErrorCategory::Size, 0);
 
 		std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size> totalTargetAccessesBytes;
 		std::fill_n(&(totalTargetAccessesBytes[0][0]), AccessPrecision::Size * AccessTypes::Size, 0);
 
+		#if ENABLE_PASSIVE_INJECTION
+			std::array<uint64_t, AccessPrecision::Size> totalTargetPassiveTime{};
+		#endif
+
 		for (const GeneralBufferTable::Slot* slot : PintoolControl::g_generalBuffers.SortedEntries()) {
 			const auto& approxBuffer = slot->value;
-			approxBuffer->WriteAccessLogToFile(PintoolOutput::accessLog, totalTargetAccessesBytes, totalTargetInjections);
+			approxBuffer->WriteAccessLogToFile(
+				PintoolOutput::accessLog,
+				totalTargetAccessesBytes
+				IF_COMMA_PASSIVE_INJECTION(totalTargetPassiveTime),
+				totalTargetInjections);
 		}
 
 		uint64_t totalAccesses = 0;
@@ -158,6 +168,16 @@ namespace PintoolOutput {
 		}
 
 		PintoolOutput::accessLog << "\tTotal Software Implementation Accessed Bytes: " << totalAccesses << std::endl;
+
+		#if ENABLE_PASSIVE_INJECTION
+			uint64_t totalPassiveTime = 0;
+			for (size_t i = 0; i < AccessPrecision::Size; ++i) {
+				PintoolOutput::accessLog << "\tTotal " << AccessPrecisionNames[i] << " Passive Time: " << totalTargetPassiveTime[i] << std::endl;
+				totalPassiveTime += totalTargetPassiveTime[i];
+			}
+			PintoolOutput::accessLog << "\tTotal Passive Time: " << totalPassiveTime << std::endl;
+		#endif
+
 		PintoolOutput::accessLog << "}" << std::endl;
 
 		#if LOG_FAULTS
@@ -215,8 +235,8 @@ namespace PintoolOutput {
 		}
 
 		PintoolOutput::energyConsumptionLog << std::endl << "Target Application Total Energy Consumption {" << std::endl;
-		WriteEnergyConsumptionToLogFile(PintoolOutput::energyConsumptionLog, totalTargetEnergy, false, false, "	");
-		//WriteEnergyConsumptionSavingsToLogFile(PintoolOutput::energyConsumptionLog, totalTargetEnergy, false, false, "	");
+		WriteEnergyConsumptionToLogFile(PintoolOutput::energyConsumptionLog, totalTargetEnergy, false, false, "\t");
+		//WriteEnergyConsumptionSavingsToLogFile(PintoolOutput::energyConsumptionLog, totalTargetEnergy, false, false, "\t");
 		PintoolOutput::energyConsumptionLog << "}" << std::endl;
 
 		PintoolOutput::energyConsumptionLog.close();
@@ -224,22 +244,22 @@ namespace PintoolOutput {
 
 	VOID Fini(const INT32 code, VOID* v) {
 		const bool trackOverall = !TargetInstrumentation::g_disableOverallMemCount;
-        if (trackOverall) {
-            g_layerTrie.FlushOverall(g_accessCounter);
-        }
-        #if BUFFERS_LAYERED_COUNTER
-            const bool trackTarget = !TargetInstrumentation::g_disableTargetMemCount;
-            if (trackTarget) {
-                g_layerTrie.FlushBuffers(g_buffersAccessCounter);
-            }
-            if (trackOverall || trackTarget) {
-                g_layerTrie.EndLevel();
-            }
-        #else
-            if (trackOverall) {
-                g_layerTrie.EndLevel();
-            }
-        #endif
+		if (trackOverall) {
+			g_layerTrie.FlushOverall(g_accessCounter);
+		}
+		#if BUFFERS_LAYERED_COUNTER
+			const bool trackTarget = !TargetInstrumentation::g_disableTargetMemCount;
+			if (trackTarget) {
+				g_layerTrie.FlushBuffers(g_buffersAccessCounter);
+			}
+			if (trackOverall || trackTarget) {
+				g_layerTrie.EndLevel();
+			}
+		#else
+			if (trackOverall) {
+				g_layerTrie.EndLevel();
+			}
+		#endif
 
 		std::cout << "\nFinal Level: " << PintoolControl::g_mainThreadControl.m_level << std::endl; //" - "; //TODO: do this per thread later!!!
 		std::cout << std::endl;
@@ -249,6 +269,14 @@ namespace PintoolOutput {
 		if (PintoolControl::g_mainThreadControl.HasActiveBuffer()) {
 			PintoolControl::g_mainThreadControl.PrintStillActiveBuffers();
 		}
+
+		#if ENABLE_PASSIVE_INJECTION
+			std::cout << "ApproxSS Fini: " << PintoolControl::g_mainThreadControl.HowManyPassiveBuffers() << " buffer(s) still passive at Fini." << std::endl;
+
+			if (PintoolControl::g_mainThreadControl.HasPassiveBuffer()) {
+				PintoolControl::g_mainThreadControl.PrintStillPassiveBuffers();
+			}
+		#endif
 
 		#if PIN_LOCKED
 			for (const auto& [_, tdata] : PintoolControl::threadControlMap) {

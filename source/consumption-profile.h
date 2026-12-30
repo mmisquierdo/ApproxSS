@@ -66,6 +66,24 @@ class ConsumptionProfile {
 		}
 
 		std::string toString(std::string_view lineStart = "") const;
+
+		#if ENABLE_PASSIVE_INJECTION
+			double EstimatePassiveEnergyConsumption(const size_t bufferSizeInBytes,
+													const size_t bitDepth,
+													const size_t dataSizeInBytes,
+													const uint64_t elapsedTime,
+													const size_t consumptionTypeIndex) const {
+				assert(dataSizeInBytes > 0);
+				if (elapsedTime == 0) {
+					return 0.0;
+				}
+				const double proposedBufferBytes =
+					(static_cast<double>(bufferSizeInBytes) * static_cast<double>(bitDepth)) /
+					(static_cast<double>(dataSizeInBytes) * static_cast<double>(BYTE_SIZE));
+				return proposedBufferBytes * static_cast<double>(elapsedTime) *
+					m_consumptionValues[consumptionTypeIndex][ErrorCategory::Passive];
+			}
+		#endif
 };
 
 using ConsumptionProfileMap = std::map<int64_t, std::unique_ptr<const ConsumptionProfile>>;

@@ -33,8 +33,8 @@ constexpr size_t BYTE_SIZE = 8;
 	#define MULTIPLE_BER_ELEMENT ((CUSTOM_FAULT_INJECTOR || DEFAULT_FAULT_INJECTOR) && true)
 #endif
 
-#ifndef ENABLE_PASSIVE_INJECTION //COMPLETELY AND UTTERLY BROKEN!!! TODO: decouple period, passive injection time tick and refresh!!!
-	#define ENABLE_PASSIVE_INJECTION false
+#ifndef ENABLE_PASSIVE_INJECTION
+	#define ENABLE_PASSIVE_INJECTION true
 #endif
 
 #ifndef LOG_FAULTS
@@ -117,10 +117,16 @@ constexpr uint64_t kMaxArmBytes = 1ULL << 30;
 	#define IF_COMMA_BUFFER_LAYERED(X)
 #endif
 
-#if !PIN_LOCKED && !ENABLE_PASSIVE_INJECTION
+#if !PIN_LOCKED
 	#define ENABLE_FAST_READ_SKIP 1
 #else
 	#define ENABLE_FAST_READ_SKIP 0
+#endif
+
+#if ENABLE_PASSIVE_INJECTION
+	#define IF_COMMA_PASSIVE_INJECTION(...) , __VA_ARGS__
+#else
+	#define IF_COMMA_PASSIVE_INJECTION(...)
 #endif
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -168,5 +174,27 @@ const std::array<const std::string, AccessPrecision::Size> AccessPrecisionNames 
 
 
 const std::array<const std::string, AccessTypes::Size> AccessTypesNames = {"Read", "Write"};
+
+enum class BufferMode : uint8_t {
+	Active           = 0, // Active approximate buffer (legacy isPrecise = false)
+	Precise          = 1, // Active precise buffer     (legacy isPrecise = true)
+	Passive          = 2, // Passive-only buffer       (no memory-access instrumentation)
+	ActiveAndPassive = 3, // Active approximate + passive
+};
+
+constexpr bool IsActiveMode(const BufferMode mode) noexcept {
+	return mode == BufferMode::Active ||
+	       mode == BufferMode::Precise ||
+	       mode == BufferMode::ActiveAndPassive;
+}
+
+constexpr bool IsPreciseMode(const BufferMode mode) noexcept {
+	return mode == BufferMode::Precise;
+}
+
+constexpr bool IsPassiveMode(const BufferMode mode) noexcept {
+	return mode == BufferMode::Passive ||
+	       mode == BufferMode::ActiveAndPassive;
+}
 
 #endif /* COMPILING_OPTIONS_H */

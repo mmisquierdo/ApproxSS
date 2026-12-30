@@ -4,7 +4,11 @@
 template <bool isPrecise>
 PeriodLog<isPrecise>::PeriodLog(const PeriodLog<isPrecise>& other, const size_t bitDepth) :
 	m_period(other.m_period),
-	m_accessedBytesCount(other.m_accessedBytesCount) {
+	m_accessedBytesCount(other.m_accessedBytesCount)
+#if ENABLE_PASSIVE_INJECTION
+	, m_passiveTimeCount(other.m_passiveTimeCount)
+#endif
+{
 	#if LOG_FAULTS
 		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
 			this->m_errorsCountsByBit[i] = std::make_unique<uint64_t[]>(bitDepth);
@@ -30,6 +34,9 @@ template <bool isPrecise>
 void PeriodLog<isPrecise>::ResetCounts(const int64_t period, const size_t bitDepth) {
 	this->m_period = period;
 	this->m_accessedBytesCount.fill({});
+#if ENABLE_PASSIVE_INJECTION
+	this->m_passiveTimeCount.fill(0);
+#endif
 
 	#if LOG_FAULTS
 		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
@@ -47,6 +54,12 @@ void PeriodLog<isPrecise>::MergeFrom(const PeriodLog<isPrecise>& other, const si
 			this->m_accessedBytesCount[i][j] += other.m_accessedBytesCount[i][j];
 		}
 	}
+
+	#if ENABLE_PASSIVE_INJECTION
+		for (size_t i = 0; i < this->m_passiveTimeCount.size(); ++i) {
+			this->m_passiveTimeCount[i] += other.m_passiveTimeCount[i];
+		}
+	#endif
 
 	#if LOG_FAULTS
 		for (size_t i = 0; i < ErrorCategory::Size; ++i) {
@@ -74,9 +87,37 @@ void PeriodLog<isPrecise>::IncreaseAccess(const bool isThreadInjectionEnabled IF
 	#endif
 }
 
+#if ENABLE_PASSIVE_INJECTION
+	template <bool isPrecise>
+	void PeriodLog<isPrecise>::IncreasePassiveTime(
+		const bool isApproximate
+		IF_COMMA_PIN_LOCKED(const bool isBufferInThread),
+		const uint64_t elapsedTime)
+	{
+		#if PIN_LOCKED
+			if (!isBufferInThread) { return; }
+		#endif
+		if constexpr (isPrecise) {
+			this->m_passiveTimeCount[AccessPrecision::Precise] += elapsedTime;
+		} else {
+			this->m_passiveTimeCount[isApproximate ? AccessPrecision::Approximate : AccessPrecision::Precise] += elapsedTime;
+		}
+	}
+#endif
+
 template <bool isPrecise>
 bool PeriodLog<isPrecise>::IsVirgin() const {
-	return IsAccessBufferCountVirgin(this->m_accessedBytesCount);
+	if (!IsAccessBufferCountVirgin(this->m_accessedBytesCount)) {
+		return false;
+	}
+	#if ENABLE_PASSIVE_INJECTION
+		for (const uint64_t t : this->m_passiveTimeCount) {
+			if (t != 0) {
+				return false;
+			}
+		}
+	#endif
+	return true;
 }
 
 #if LOG_FAULTS
@@ -115,7 +156,16 @@ bool PeriodLog<isPrecise>::IsVirgin() const {
 #endif
 
 template <bool isPrecise>
-void PeriodLog<isPrecise>::WriteAccessLogToFile(std::ofstream &outputLog, const size_t bitDepth, const size_t dataSizeInBytes, std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size> &bufferAccessedBytes, std::array<uint64_t, ErrorCategory::Size> &totalTargetInjections, const InjectionConfigurationReference& injectorConfigurationReference, const std::string &basePadding /*= ""*/) const {
+void PeriodLog<isPrecise>::WriteAccessLogToFile(
+	std::ofstream& outputLog,
+	const size_t bitDepth,
+	const size_t dataSizeInBytes,
+	std::array<std::array<uint64_t, AccessTypes::Size>, AccessPrecision::Size>& bufferAccessedBytes
+	IF_COMMA_PASSIVE_INJECTION(std::array<uint64_t, AccessPrecision::Size>& bufferPassiveTime),
+	std::array<uint64_t, ErrorCategory::Size>& totalTargetInjections,
+	const InjectionConfigurationReference& injectorConfigurationReference,
+	const std::string& basePadding /*= ""*/) const
+{
 	if (this->IsVirgin()) {
 		return;
 	}
@@ -133,6 +183,16 @@ void PeriodLog<isPrecise>::WriteAccessLogToFile(std::ofstream &outputLog, const 
 		}
 	}
 	//outputLog << std::endl;
+
+	#if ENABLE_PASSIVE_INJECTION
+		for (size_t i = 0; i < this->m_passiveTimeCount.size(); ++i) {
+			if (this->m_passiveTimeCount[i] != 0) {
+				outputLog << padding << AccessPrecisionNames[i]
+				          << " Passive Time: " << this->m_passiveTimeCount[i] << std::endl;
+				bufferPassiveTime[i] += this->m_passiveTimeCount[i];
+			}
+		}
+	#endif
 
 	#if LOG_FAULTS
 		outputLog << std::endl;
@@ -168,7 +228,19 @@ void PeriodLog<isPrecise>::CalculatePeriodEnergyConsumption(std::array<std::arra
 		}
 
 		#if ENABLE_PASSIVE_INJECTION
-			this->CalculateEnergyConsumptionByErrorCategory(periodEnergy, respectiveConsumptionProfile, bitDepth, dataSizeInBytes, consumptionTypeIndex, ErrorCategory::Passive, bufferSizeInBytes);
+			const uint64_t passiveTime = this->m_passiveTimeCount[consumptionTypeIndex];
+			if (passiveTime != 0) {
+				const bool isNaN = (consumptionTypeIndex == ConsumptionType::Precise) &&
+				                   (!respectiveConsumptionProfile.HasReferenceValues());
+				if (!isNaN) {
+					periodEnergy[consumptionTypeIndex][ErrorCategory::Passive] =
+						respectiveConsumptionProfile.EstimatePassiveEnergyConsumption(
+							bufferSizeInBytes, bitDepth, dataSizeInBytes, passiveTime, consumptionTypeIndex);
+				} else {
+					periodEnergy[consumptionTypeIndex][ErrorCategory::Passive] =
+						-std::numeric_limits<double>::denorm_min();
+				}
+			}
 		#endif
 	}
 }
