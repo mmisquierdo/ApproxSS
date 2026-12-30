@@ -443,7 +443,7 @@ void ApproximateBufferArrayRecord::InjectReadMemoryElement(const ADDRINT accesse
 		, const uint8_t currentErrorStatus
 		, const bool hasLSBDropping
 	#endif
-	IF_COMMA_LOGGING_FAULTS(ErrorCountsByBitType errorCountsByBit))
+	IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ errorCountsByBit))
 {
 	ApproximateBufferArrayRecord* backupTarget = this;
 	#if LSB_DROPPING

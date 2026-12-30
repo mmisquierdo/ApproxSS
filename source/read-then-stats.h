@@ -2,7 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#define ENABLE_READ_THEN_STATS 1
+#define ENABLE_READ_THEN_STATS 0
 
 #if ENABLE_READ_THEN_STATS
 struct ReadThenStats {

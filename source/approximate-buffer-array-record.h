@@ -203,7 +203,7 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 				, const uint8_t currentErrorStatus
 				, const bool hasLSBDropping
 			#endif
-			IF_COMMA_LOGGING_FAULTS(ErrorCountsByBitType errorCountsByBit));
+			IF_COMMA_LOGGING_FAULTS(uint64_t* const __restrict__ errorCountsByBit));
 
 		void HandleMemoryReadSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
 		void HandleMemoryWriteSingleElementUnsafe(const ADDRINT accessedAddress, const bool isThreadInjectionEnabled IF_COMMA_PIN_LOCKED(const bool isBufferInThread));
@@ -302,7 +302,7 @@ class ApproximateBufferArrayRecord final : public ApproximateBuffer {
 		~ApproximateBufferArrayRecord();
 		
 		void BackupReadData(uint8_t* const data IF_COMMA_LSBDROPPED(const bool isLSBDrop = false)) override;
-		
+
 		void FlushActiveErrorsToMemory() override;
 
 		void ReactivateBuffer(const int64_t creationPeriod) override;

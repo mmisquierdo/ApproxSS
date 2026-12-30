@@ -34,31 +34,22 @@ constexpr size_t BYTE_SIZE = 8;
 #endif
 
 #ifndef ENABLE_PASSIVE_INJECTION
-	#define ENABLE_PASSIVE_INJECTION true
+	#define ENABLE_PASSIVE_INJECTION false
 #endif
 
 #ifndef LOG_FAULTS
 	#define LOG_FAULTS false
 #endif
 
-#ifndef CAUTIOUS_LASTACCESSPERIOD_TAKEOVER
-	#define CAUTIOUS_LASTACCESSPERIOD_TAKEOVER false
-#endif
-
-// false: fast check (start address in [base, end))
-// true: cautious check (access interval [ea, ea + size) overlaps [base, end))
-#ifndef CAUTIOUS_RANGE_CHECK
-	#define CAUTIOUS_RANGE_CHECK false
+#if !PIN_LOCKED
+	#define ENABLE_FAST_READ_SKIP true
+#else
+	#define ENABLE_FAST_READ_SKIP 0
 #endif
 
 #ifndef TARGET_RANGE_SLOTS
 	#define TARGET_RANGE_SLOTS ((MULTIPLE_ACTIVE_BUFFERS) ? 2 : 1)
 #endif
-static_assert(TARGET_RANGE_SLOTS >= 1, "TARGET_RANGE_SLOTS must be at least 1");
-
-constexpr size_t kStackCap = 8;
-constexpr uint64_t kPreciseRefillWatermark = 64;
-constexpr uint64_t kMaxArmBytes = 1ULL << 30;
 
 #ifndef VECTOR_LOOKUP
 	#define VECTOR_LOOKUP true
@@ -69,7 +60,13 @@ constexpr uint64_t kMaxArmBytes = 1ULL << 30;
 #endif
 
 #ifndef BUFFERS_LAYERED_COUNTER
-	#define BUFFERS_LAYERED_COUNTER true
+	#define BUFFERS_LAYERED_COUNTER false
+#endif
+
+// false: fast check (start address in [base, end))
+// true: cautious check (access interval [ea, ea + size) overlaps [base, end))
+#ifndef CAUTIOUS_RANGE_CHECK //not fully implemented
+	#define CAUTIOUS_RANGE_CHECK false
 #endif
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -87,7 +84,7 @@ constexpr uint64_t kMaxArmBytes = 1ULL << 30;
 	#define IF_LSBDROPPED(X) X
 	#define IF_LSBDROPPED_ELSE(X, Y) Y
 #endif
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
 
 #ifndef PIN_LOCKED
 	#define PIN_LOCKED false
@@ -117,12 +114,6 @@ constexpr uint64_t kMaxArmBytes = 1ULL << 30;
 	#define IF_COMMA_BUFFER_LAYERED(X)
 #endif
 
-#if !PIN_LOCKED
-	#define ENABLE_FAST_READ_SKIP 1
-#else
-	#define ENABLE_FAST_READ_SKIP 0
-#endif
-
 #if ENABLE_PASSIVE_INJECTION
 	#define IF_COMMA_PASSIVE_INJECTION(...) , __VA_ARGS__
 #else
@@ -143,6 +134,14 @@ constexpr uint64_t kMaxArmBytes = 1ULL << 30;
 #endif
 
 //AUXILIARY DATA STRUCTURES
+
+static_assert(TARGET_RANGE_SLOTS >= 1, "TARGET_RANGE_SLOTS must be at least 1");
+
+constexpr size_t kStackCap = 8;
+constexpr uint64_t kPreciseRefillWatermark = 64;
+constexpr uint64_t kMaxArmBytes = 1ULL << 30;
+
+
 #include <string>
 #include <array>
 struct ErrorCategory {
