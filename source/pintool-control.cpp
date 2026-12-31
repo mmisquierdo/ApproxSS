@@ -579,10 +579,12 @@ namespace PintoolControl {
                     PIN_ExitProcess(EXIT_FAILURE);
                 }
 
-                if (isPrecise) {
-                    approxBuffer = new PreciseBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                const auto& injCfg = *bcIt->second;
+
+                if (isPrecise || injCfg.GetBufferMode() == BufferMode::Precise) {
+                    approxBuffer = new PreciseBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, injCfg);
                 } else {
-                    approxBuffer = new ChosenTermApproximateBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, *bcIt->second);
+                    approxBuffer = new ChosenTermApproximateBuffer(start_address, end_address, bufferId, g_currentPeriod, dataSizeInBytes, injCfg);
                 }
 
                 PintoolControl::g_generalBuffers.Insert(generalBufferKey, std::unique_ptr<BufferInterface>(approxBuffer));

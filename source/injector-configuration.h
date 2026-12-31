@@ -149,13 +149,15 @@ public:
 
 class InjectionConfigurationReference : public InjectionConfigurationBase {
 private:
-	// Declaration order matters: m_bers must precede m_isInjectable and m_plans
+	// Declaration order matters: m_bers must precede m_isInjectable, m_plans, and m_bufferMode
 	const std::array<ErrorTypeStore, ErrorCategory::Size> m_bers;
 	const std::array<bool, ErrorCategory::Size> m_isInjectable;
 	const std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size> m_plans;
+	const BufferMode m_bufferMode;
 
 	std::array<bool, ErrorCategory::Size> ComputeInjectability() const noexcept;
 	std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size> BuildPlans() const noexcept;
+	BufferMode ComputeBufferMode() const noexcept;
 
 public:
 #if LSB_DROPPING
@@ -167,7 +169,8 @@ public:
 		: InjectionConfigurationBase(id, bitDepth, lsbDropped),
 		  m_bers(std::move(bers)),
 		  m_isInjectable(ComputeInjectability()),
-		  m_plans(BuildPlans()) {}
+		  m_plans(BuildPlans()),
+		  m_bufferMode(ComputeBufferMode()) {}
 #else
 	InjectionConfigurationReference(
 		const int64_t id,
@@ -176,7 +179,8 @@ public:
 		: InjectionConfigurationBase(id, bitDepth),
 		  m_bers(std::move(bers)),
 		  m_isInjectable(ComputeInjectability()),
-		  m_plans(BuildPlans()) {}
+		  m_plans(BuildPlans()),
+		  m_bufferMode(ComputeBufferMode()) {}
 #endif
 
 	InjectionConfigurationReference(const InjectionConfigurationReference&) = delete;
@@ -211,6 +215,10 @@ public:
 	const std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size>& GetPlans() const noexcept {
 		return m_plans;
 	}
+
+	BufferMode GetBufferMode() const noexcept {
+		return m_bufferMode;
+	}
 };
 
 class InjectionConfigurationLocal : public InjectionConfigurationBase {
@@ -232,6 +240,10 @@ public:
 
 	const std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size>& GetPlans() const noexcept {
 		return m_reference.GetPlans();
+	}
+
+	BufferMode GetBufferMode() const noexcept {
+		return m_reference.GetBufferMode();
 	}
 
 	const InjectionConfigurationReference& GetReferenceConfiguration() const noexcept {

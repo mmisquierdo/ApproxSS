@@ -50,6 +50,23 @@ std::array<bool, ErrorCategory::Size> InjectionConfigurationReference::ComputeIn
 	return injectable;
 }
 
+BufferMode InjectionConfigurationReference::ComputeBufferMode() const noexcept {
+	const bool hasActive = m_isInjectable[ErrorCategory::Read]
+	                    || m_isInjectable[ErrorCategory::Write];
+
+#if ENABLE_PASSIVE_INJECTION
+	const bool hasPassive = m_isInjectable[ErrorCategory::Passive];
+	if (hasActive && hasPassive) {
+		return BufferMode::ActiveAndPassive;
+	}
+	if (hasPassive) {
+		return BufferMode::Passive;
+	}
+#endif
+
+	return hasActive ? BufferMode::Active : BufferMode::Precise;
+}
+
 std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size>
 InjectionConfigurationReference::BuildPlans() const noexcept {
 	std::array<InjectionSampling::InjectionPlan, ErrorCategory::Size> plans{};
