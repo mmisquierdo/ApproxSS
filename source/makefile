@@ -1,4 +1,4 @@
-PIN_ROOT :=  ../../pin4.4
+PIN_ROOT :=  ../../pin4.5
 
 CONFIG_ROOT := $(PIN_ROOT)/source/tools/Config
 

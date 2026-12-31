@@ -85,7 +85,6 @@ APPROXSS_SRCS := \
 	approximate-buffer.cpp \
 	simd-buffer-kernels.cpp \
 	approximate-buffer-array-record.cpp \
-	approximate-buffer-map-record.cpp \
 	configuration-input.cpp \
 	consumption-profile.cpp \
 	fault-injector.cpp \
@@ -98,6 +97,7 @@ APPROXSS_SRCS := \
 	layered-access.cpp	\
 	target-instrumentation.cpp \
 	general-buffer-table.cpp
+#	approximate-buffer-map-record.cpp \
 #	range.cpp
 
 APPROXSS_OBJS := $(patsubst %.cpp,$(OBJDIR)%$(OBJ_SUFFIX),$(APPROXSS_SRCS))
