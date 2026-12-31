@@ -55,11 +55,11 @@ namespace PintoolOutput {
 		#endif
 		<< std::endl;
 
-		std::cout << "\tApproximate Buffer Term: " <<
+		std::cout << "\tApproximate Buffer Record: " <<
 		#if SHORT_TERM_BUFFER
-			"Short"
+			"Map"
 		#else
-			"Long"
+			"Array"
 		#endif
 		<< std::endl;
 
@@ -67,8 +67,13 @@ namespace PintoolOutput {
 		PintoolOutput::PrintEnabledOrDisabled("Multiple Active Buffers", MULTIPLE_ACTIVE_BUFFERS);
 		PintoolOutput::PrintEnabledOrDisabled("Multiple BER Element", MULTIPLE_BER_ELEMENT);
 		PintoolOutput::PrintEnabledOrDisabled("Fault Logging", LOG_FAULTS);
-		PintoolOutput::PrintEnabledOrDisabled("Least significant bits dropping", LSB_DROPPING);
+		PintoolOutput::PrintEnabledOrDisabled("Least significant bits (LSB) dropping", LSB_DROPPING);
 		PintoolOutput::PrintEnabledOrDisabled("Multithreading support: shared buffer list, thread-level control", PIN_LOCKED);
+		std::cout << "Target Range Slots: " << TARGET_RANGE_SLOTS << std::endl;
+		PintoolOutput::PrintEnabledOrDisabled("Target Buffer Vector Lookup", VECTOR_LOOKUP);
+		PintoolOutput::PrintEnabledOrDisabled("Target Buffer Layered Access Counting", BUFFERS_LAYERED_COUNTER);
+
+
 
 		std::cout << std::string(50, '#') << std::endl;
 	}

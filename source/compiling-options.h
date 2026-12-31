@@ -34,11 +34,11 @@ constexpr size_t BYTE_SIZE = 8;
 #endif
 
 #ifndef ENABLE_PASSIVE_INJECTION
-	#define ENABLE_PASSIVE_INJECTION false
+	#define ENABLE_PASSIVE_INJECTION true
 #endif
 
 #ifndef LOG_FAULTS
-	#define LOG_FAULTS false
+	#define LOG_FAULTS true
 #endif
 
 #if !PIN_LOCKED
@@ -60,7 +60,7 @@ constexpr size_t BYTE_SIZE = 8;
 #endif
 
 #ifndef BUFFERS_LAYERED_COUNTER
-	#define BUFFERS_LAYERED_COUNTER false
+	#define BUFFERS_LAYERED_COUNTER true
 #endif
 
 // false: fast check (start address in [base, end))
