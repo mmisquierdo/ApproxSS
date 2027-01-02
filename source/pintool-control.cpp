@@ -787,6 +787,12 @@ namespace PintoolControl {
             const bool isThreadInj = interestControl.isThreadInjectionEnabled();
             const bool mayInject   = !isPreciseTime && isThreadInj;
 
+            /*std::cout << "mark_time: " << elapsedTime << " elapsedTime" << ","
+            << " isPreciseTime: " << elapsedTime << ","
+            << " isThreadInj: " << isThreadInj << ","
+            << " mayInject: " << mayInject <<
+            " for  " << mainThread.m_passiveBuffers.size() << " buffers" << std::endl;*/
+
             for (const PassiveBufferEntry& entry : mainThread.m_passiveBuffers) {
                 BufferInterface* const buf = entry.buffer;
                 #if ENABLE_FAST_READ_SKIP

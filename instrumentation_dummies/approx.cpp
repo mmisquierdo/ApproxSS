@@ -75,18 +75,9 @@ uint8_t APPROXSS_MARKER_ATTR ApproxSS::disable_global_injection() { // 0 paramet
 	return 6;
 }
 
-uint8_t APPROXSS_MARKER_ATTR ApproxSS::disable_access_instrumentation() { // 0 parameters
-	APPROXSS_MARKER_BARRIER();
-	return 7;
-}
-
-uint8_t APPROXSS_MARKER_ATTR ApproxSS::enable_access_instrumentation() { // 0 parameters
-	APPROXSS_MARKER_BARRIER();
-	return 8;
-}
-
-uint8_t APPROXSS_MARKER_ATTR ApproxSS::mark_time(const uint64_t elapsedTime /*= 1*/) { // 1 parameter
+uint8_t APPROXSS_MARKER_ATTR ApproxSS::mark_time(const uint64_t elapsedTime /*= 1*/, const bool isPreciseTime /*= false*/) { // 2 parameter
 	(void)elapsedTime;
+	(void)isPreciseTime;
 	APPROXSS_MARKER_BARRIER();
 	return 9;
 }

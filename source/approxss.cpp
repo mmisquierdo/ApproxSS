@@ -69,7 +69,7 @@ namespace PintoolOutput {
 		PintoolOutput::PrintEnabledOrDisabled("Fault Logging", LOG_FAULTS);
 		PintoolOutput::PrintEnabledOrDisabled("Least significant bits (LSB) dropping", LSB_DROPPING);
 		PintoolOutput::PrintEnabledOrDisabled("Multithreading support: shared buffer list, thread-level control", PIN_LOCKED);
-		std::cout << "Target Range Slots: " << TARGET_RANGE_SLOTS << std::endl;
+		std::cout << "\tTarget Range Slots: " << TARGET_RANGE_SLOTS << std::endl;
 		PintoolOutput::PrintEnabledOrDisabled("Target Buffer Vector Lookup", VECTOR_LOOKUP);
 		PintoolOutput::PrintEnabledOrDisabled("Target Buffer Layered Access Counting", BUFFERS_LAYERED_COUNTER);
 

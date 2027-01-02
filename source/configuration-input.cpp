@@ -517,7 +517,7 @@ void PintoolInput::ProcessInjectorConfiguration(const std::string& configuration
 		first = false;
 		std::cout << injectorCfg->toString("\t");
 	}
-	std::cout << std::string(50, '#') << '\n';
+	std::cout << std::string(50, '#') << std::endl;
 }
 
 void PintoolInput::ProcessEnergyProfile(const std::string& profileFilename) {

@@ -47,13 +47,9 @@ namespace ApproxSS {
 
 	uint8_t APPROXSS_MARKER_ATTR disable_global_injection(); // 0 parameters
 
-	uint8_t APPROXSS_MARKER_ATTR disable_access_instrumentation(); // 0 parameters
-
-	uint8_t APPROXSS_MARKER_ATTR enable_access_instrumentation(); // 0 parameters
-
 	// --- Passive injection markers ---
 
-	uint8_t APPROXSS_MARKER_ATTR mark_time(const uint64_t elapsedTime = 1); // 1 parameter
+	uint8_t APPROXSS_MARKER_ATTR mark_time(const uint64_t elapsedTime = 1, const bool isPreciseTime = false); // 2 parameter
 
 	uint8_t APPROXSS_MARKER_ATTR promote_approx(
 		void * const start_address,
